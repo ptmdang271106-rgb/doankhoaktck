@@ -145,6 +145,17 @@ const itemIdsByCode = new Map(DRL_SECTIONS.flatMap(section =>
   section.items.map(item => [criterionCode(item.id), item.id] as const)
 ));
 
+const PROOF_CATEGORY_SECTIONS = DRL_SECTIONS.map((section) => ({
+  id: section.id,
+  label: section.title,
+  items: section.items.map((item) => ({
+    id: item.id,
+    label: `${criterionCode(item.id)}. ${item.title.replace(/^\d+\.\s*/, "")}`,
+    subtext: item.subtext,
+    max: item.max,
+  })),
+}));
+
 export default function CongDRLPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -158,11 +169,14 @@ export default function CongDRLPage() {
   const [loading, setLoading] = useState(true);
 
   const [proofTitle, setProofTitle] = useState("");
-  const [proofCategory, setProofCategory] = useState("I.3. Hội thảo hoặc Tọa đàm do Khoa hoặc Trường tổ chức");
-  const [proofPoints, setProofPoints] = useState<number>(3);
+  const [proofCategory, setProofCategory] = useState(PROOF_CATEGORY_SECTIONS[0].items[0].label);
+  const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].max);
   const [proofUrl, setProofUrl] = useState("");
   const [submittingProof, setSubmittingProof] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const selectedProofCriterion = PROOF_CATEGORY_SECTIONS
+    .flatMap((section) => section.items)
+    .find((item) => item.label === proofCategory) || PROOF_CATEGORY_SECTIONS[0].items[0];
 
   const [itemProofs, setItemProofs] = useState<{ [key: string]: string }>({});
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
@@ -427,29 +441,37 @@ export default function CongDRLPage() {
   if (!currentUser) return null;
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4 sm:px-6 lg:px-8 font-sans text-slate-800">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <div className="min-h-screen bg-slate-50 py-4 sm:py-8 px-2.5 sm:px-6 lg:px-8 font-sans text-slate-800">
+      <div className="max-w-6xl mx-auto space-y-4 sm:space-y-6">
 
         {/* HEADER */}
-        <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-            <div className="flex items-center">
-              <img
-                src={siteImages.logo}
-                alt="Logo Đoàn Khoa Kỹ thuật Cơ khí"
-                className="h-12 sm:h-14 w-auto object-contain"
-              />
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 shadow-sm border border-slate-200">
+          <div className="flex flex-col md:flex-row items-center justify-between gap-3 sm:gap-4">
+            <div className="w-full md:w-auto flex items-center justify-between gap-2">
+              <Link href="/" aria-label="Về trang chủ" className="inline-block shrink-0">
+                <img
+                  src={siteImages.logo}
+                  alt="Logo Đoàn Khoa Kỹ thuật Cơ khí"
+                  className="h-9 sm:h-12 w-auto max-w-[210px] sm:max-w-none object-contain object-left transition-transform hover:scale-[1.02]"
+                />
+              </Link>
+              <Link
+                href="/"
+                className="md:hidden px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition whitespace-nowrap flex-shrink-0"
+              >
+                Về trang chủ
+              </Link>
             </div>
 
             <div className="text-center md:text-left">
-              <h1 className="text-xl sm:text-2xl font-black text-[#004A52] tracking-tight uppercase">
+              <h1 className="text-base sm:text-xl md:text-2xl font-black text-[#004A52] tracking-tight uppercase">
                 CỔNG ĐIỂM RÈN LUYỆN
               </h1>
             </div>
 
             <Link
               href="/"
-              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition"
+              className="hidden md:inline-block px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition whitespace-nowrap"
             >
               Về trang chủ
             </Link>
@@ -457,14 +479,14 @@ export default function CongDRLPage() {
         </div>
 
         {/* HỌC KỲ */}
-        <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 shadow-sm border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
             <span className="text-xs font-bold text-slate-700 whitespace-nowrap">Đang xem học kỳ:</span>
             <select
               value={selectedSemester}
               disabled={uploadingFile || uploadingItemId !== null}
               onChange={(e) => handleSelectSemester(e.target.value)}
-              className="border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-[#004A52] outline-none bg-slate-50"
+              className="w-full sm:w-auto min-w-0 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-[#004A52] outline-none bg-slate-50"
             >
               {semesters.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -474,45 +496,45 @@ export default function CongDRLPage() {
             </select>
           </div>
 
-          <div>
+          <div className="flex-shrink-0">
             {isSemesterOpen ? (
-              <span className="px-3 py-1.5 rounded-xl bg-green-50 border border-green-200 text-green-700 text-xs font-bold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
-                Cổng đang mở nộp minh chứng & đánh giá
+              <span className="px-3 py-1.5 rounded-xl bg-green-50 border border-green-200 text-green-700 text-[11px] sm:text-xs font-bold flex items-center justify-center sm:justify-start gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse flex-shrink-0"></span>
+                <span>Cổng đang mở nộp minh chứng & đánh giá</span>
               </span>
             ) : (
-              <span className="px-3 py-1.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1.5">
-                🔒 Học kỳ đã đóng cổng (Chỉ xem lịch sử điểm)
+              <span className="px-3 py-1.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] sm:text-xs font-bold flex items-center justify-center sm:justify-start gap-1.5">
+                Học kỳ đã đóng cổng (Chỉ xem lịch sử điểm)
               </span>
             )}
           </div>
         </div>
 
         {/* THÔNG TIN */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="md:col-span-2 bg-white rounded-3xl p-6 shadow-sm border border-slate-200 space-y-2">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-2">
-              <span className="text-xs text-slate-500 font-medium">Họ và tên:</span>
-              <span className="text-sm font-bold text-slate-800">{currentUser.fullName}</span>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+          <div className="md:col-span-2 bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm border border-slate-200 space-y-2.5">
+            <div className="flex justify-between items-center gap-2 border-b border-slate-100 pb-2">
+              <span className="text-xs text-slate-500 font-medium flex-shrink-0">Họ và tên:</span>
+              <span className="text-xs sm:text-sm font-bold text-slate-800 text-right">{currentUser.fullName}</span>
             </div>
-            <div className="flex justify-between items-center border-b border-slate-100 pb-2">
-              <span className="text-xs text-slate-500 font-medium">Mã số sinh viên:</span>
-              <span className="text-sm font-bold text-[#EE6425] font-mono">{currentUser.mssv}</span>
+            <div className="flex justify-between items-center gap-2 border-b border-slate-100 pb-2">
+              <span className="text-xs text-slate-500 font-medium flex-shrink-0">Mã số sinh viên:</span>
+              <span className="text-xs sm:text-sm font-bold text-[#EE6425] font-mono text-right">{currentUser.mssv}</span>
             </div>
-            <div className="flex justify-between items-center">
-              <span className="text-xs text-slate-500 font-medium">Lớp sinh hoạt:</span>
-              <span className="text-sm font-bold text-slate-800">{currentUser.studentClass}</span>
+            <div className="flex justify-between items-center gap-2">
+              <span className="text-xs text-slate-500 font-medium flex-shrink-0">Lớp sinh hoạt:</span>
+              <span className="text-xs sm:text-sm font-bold text-slate-800 text-right">{currentUser.studentClass}</span>
             </div>
           </div>
 
-          <div className="bg-[#004A52] text-white rounded-3xl p-6 shadow-sm flex flex-col justify-center items-center text-center">
+          <div className="bg-[#004A52] text-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm flex flex-col justify-center items-center text-center">
             <span className="text-xs font-semibold text-teal-100 uppercase tracking-wider">
               Điểm rèn luyện kỳ này
             </span>
-            <span className="text-4xl font-black my-1 text-white">
+            <span className="text-3xl sm:text-4xl font-black my-1 text-white">
               {finalScore !== null ? finalScore : "--"}
             </span>
-            <div className="mt-2 flex flex-col items-center gap-1">
+            <div className="mt-1.5 flex flex-col items-center gap-1">
               <span className="text-[10px] text-teal-200">Trạng thái ĐRL:</span>
               <DRLStatusBadge status={drlStatus} size="sm" />
             </div>
@@ -520,44 +542,44 @@ export default function CongDRLPage() {
         </div>
 
         {/* TABS */}
-        <div className="bg-white rounded-3xl p-2 shadow-sm border border-slate-200">
-          <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-1.5 sm:p-2 shadow-sm border border-slate-200">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2 text-center text-[11px] sm:text-xs font-bold">
             <button
               onClick={() => setActiveTab("proof")}
-              className={`py-3 rounded-2xl transition ${
+              className={`py-2.5 px-1.5 sm:py-3 sm:px-2 rounded-xl sm:rounded-2xl transition flex items-center justify-center leading-tight cursor-pointer ${
                 activeTab === "proof" ? "bg-[#EE6425] text-white shadow" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              1. Nộp & Quản lý Minh chứng
+              1. Minh chứng
             </button>
             <button
               onClick={() => setActiveTab("form")}
-              className={`py-3 rounded-2xl transition ${
+              className={`py-2.5 px-1.5 sm:py-3 sm:px-2 rounded-xl sm:rounded-2xl transition flex items-center justify-center leading-tight cursor-pointer ${
                 activeTab === "form" ? "bg-[#EE6425] text-white shadow" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              2. Nộp Phiếu Điểm Rèn Luyện
+              2. Nộp Phiếu ĐRL
             </button>
             <button
               onClick={() => setActiveTab("result")}
-              className={`py-3 rounded-2xl transition ${
+              className={`py-2.5 px-1.5 sm:py-3 sm:px-2 rounded-xl sm:rounded-2xl transition flex items-center justify-center leading-tight cursor-pointer ${
                 activeTab === "result" ? "bg-[#EE6425] text-white shadow" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              3. Kết quả Điểm Rèn Luyện
+              3. Kết quả ĐRL
             </button>
           </div>
         </div>
 
         {/* TAB 1 */}
         {activeTab === "proof" && (
-          <div className="space-y-6">
+          <div className="space-y-4 sm:space-y-6">
             {isSemesterOpen && (
-              <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
-                <h2 className="text-sm font-black text-[#004A52] uppercase mb-4">
+              <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm border border-slate-200">
+                <h2 className="text-sm font-black text-[#004A52] uppercase mb-3 sm:mb-4">
                   Nộp minh chứng hoạt động ngoài khoa
                 </h2>
-                <form onSubmit={handleUploadProofTab1} className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <form onSubmit={handleUploadProofTab1} className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4 text-xs">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Tên hoạt động / Sự kiện *</label>
                     <input
@@ -566,7 +588,7 @@ export default function CongDRLPage() {
                       value={proofTitle}
                       onChange={(e) => setProofTitle(e.target.value)}
                       placeholder="VD: Hiến máu tình nguyện..."
-                      className="w-full border border-slate-300 rounded-xl px-4 py-2.5 outline-none focus:border-[#EE6425]"
+                      className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 outline-none focus:border-[#EE6425]"
                     />
                   </div>
 
@@ -574,42 +596,56 @@ export default function CongDRLPage() {
                     <label className="block font-bold text-slate-700 mb-1">Thuộc hạng mục tiêu chí *</label>
                     <select
                       value={proofCategory}
-                      onChange={(e) => setProofCategory(e.target.value)}
-                      className="w-full border border-slate-300 rounded-xl px-4 py-2.5 outline-none focus:border-[#EE6425] bg-white text-slate-700"
+                      onChange={(e) => {
+                        setProofCategory(e.target.value);
+                        const selected = PROOF_CATEGORY_SECTIONS
+                          .flatMap((section) => section.items)
+                          .find((item) => item.label === e.target.value);
+                        if (selected) setProofPoints(selected.max);
+                      }}
+                      className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 outline-none focus:border-[#EE6425] bg-white text-slate-700"
                     >
-                      <option>I.3. Hội thảo hoặc Tọa đàm do Khoa hoặc Trường tổ chức</option>
-                      <option>I.4. Cuộc thi học thuật cấp Khoa hoặc Trường</option>
-                      <option>III.1. Hoạt động bắt buộc do Khoa/Trường tổ chức</option>
-                      <option>IV.12. Hiến máu tình nguyện</option>
-                      <option>IV.14. Chiến dịch tình nguyện Mùa hè xanh</option>
-                      <option>V.1. Tham gia tích cực phong trào Lớp, Đoàn, Hội</option>
+                      {PROOF_CATEGORY_SECTIONS.map((section) => (
+                        <optgroup key={section.id} label={section.label}>
+                          {section.items.map((item) => (
+                            <option key={item.id} value={item.label}>
+                              {item.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
                     </select>
+                    <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-[11px] leading-5 text-amber-900">
+                      <div className="font-black uppercase tracking-wide text-[#EE6425]">Hướng dẫn chấm điểm</div>
+                      <p className="mt-0.5">{selectedProofCriterion.subtext}</p>
+                      <p className="mt-1 font-bold">Điểm tối đa của tiêu chí: {selectedProofCriterion.max} điểm</p>
+                    </div>
                   </div>
 
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Điểm cộng đề xuất</label>
                     <input
                       type="number"
-                      min="1"
-                      max="10"
+                      min="0"
+                      max={selectedProofCriterion.max}
                       value={proofPoints}
                       onChange={(e) => setProofPoints(Number(e.target.value))}
-                      className="w-full border border-slate-300 rounded-xl px-4 py-2.5 font-bold text-[#EE6425] outline-none"
+                      className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 font-bold text-[#EE6425] outline-none"
                     />
                   </div>
 
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Link hình ảnh hoặc Tải file *</label>
-                    <div className="flex gap-2">
-                      <textarea
-                        rows={3}
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
                         required
                         value={proofUrl}
                         onChange={(e) => setProofUrl(e.target.value)}
-                        placeholder="Mỗi dòng một liên kết, hoặc chọn nhiều tệp"
-                        className="flex-1 border border-slate-300 rounded-xl px-3 py-2.5 outline-none focus:border-[#EE6425]"
+                        placeholder="Dán link minh chứng hoặc tải tệp..."
+                        className="flex-1 h-9 border border-slate-300 rounded-xl px-3 text-xs outline-none focus:border-[#EE6425]"
                       />
-                      <label className="cursor-pointer bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold px-3 py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition flex-shrink-0 text-xs">
+                      <label className="cursor-pointer h-9 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold px-3 rounded-xl flex items-center justify-center transition flex-shrink-0 text-xs">
                         <span>{uploadingFile ? "Đang tải..." : "Tải tệp"}</span>
                         <input type="file" multiple disabled={uploadingFile || submittingProof} accept="image/*,.pdf" onChange={handleFileUploadTab1} className="hidden" />
                       </label>
@@ -617,7 +653,7 @@ export default function CongDRLPage() {
                     <ProofLinks value={proofUrl} />
                   </div>
 
-                  <div className="md:col-span-2 pt-2">
+                  <div className="md:col-span-2 pt-1">
                     <button
                       type="submit"
                       disabled={submittingProof || uploadingFile}
@@ -630,60 +666,94 @@ export default function CongDRLPage() {
               </div>
             )}
 
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200">
-              <h2 className="text-sm font-black text-[#004A52] uppercase mb-4">
-                Danh sách minh chứng ({proofs.length}) - {selectedSemester}
+            <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm border border-slate-200">
+              <h2 className="text-sm font-black text-[#004A52] uppercase mb-3 sm:mb-4">
+                Danh sách minh chứng ({proofs.length})
               </h2>
               {proofs.length === 0 ? (
                 <div className="text-center py-8 text-xs text-slate-400">Học kỳ này chưa có minh chứng nào.</div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase text-[10px]">
-                        <th className="py-2.5">Hoạt động / Sự kiện</th>
-                        <th className="py-2.5">Hạng mục</th>
-                        <th className="py-2.5">Điểm</th>
-                        <th className="py-2.5">Trạng thái</th>
-                        <th className="py-2.5 text-center">Minh chứng</th>
-                        <th className="py-2.5 text-right">Thao tác</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {proofs.map((p, idx) => (
-                        <tr key={p.id || idx} className="hover:bg-slate-50">
-                          <td className="py-3 font-semibold text-slate-800">{p.title}</td>
-                          <td className="py-3 text-slate-600">{p.category_code}</td>
-                          <td className="py-3 font-bold text-[#EE6425]">+{p.points}</td>
-                          <td className="py-3">
-                            <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
-                              p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
-                            }`}>
-                              {p.status || "Đã ghi nhận"}
-                            </span>
-                          </td>
-                          <td className="py-3 text-center">
+                <>
+                  {/* MOBILE CARDS (KHÔNG KÉO NGANG) */}
+                  <div className="md:hidden space-y-2.5">
+                    {proofs.map((p, idx) => (
+                      <div key={p.id || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="font-bold text-slate-800 leading-snug">{p.title}</div>
+                          <span className="font-black text-[#EE6425] flex-shrink-0">+{p.points}đ</span>
+                        </div>
+                        <div className="text-[11px] text-slate-600">{p.category_code}</div>
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
+                          <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
+                            p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
+                          }`}>
+                            {p.status || "Đã ghi nhận"}
+                          </span>
+                          <div className="flex items-center gap-2">
                             <ProofLinks value={p.image} />
-                          </td>
-                          <td className="py-3 text-right">
                             <button
                               type="button"
                               disabled={deletingProofId === p.id}
                               onClick={() => handleDeleteProof(p)}
-                              className="text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 disabled:opacity-50"
-                              title="Xóa minh chứng này"
+                              className="text-red-500 hover:text-red-700 px-2 py-1 rounded-lg text-[11px] font-bold"
                             >
-                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                              </svg>
-                              <span>{deletingProofId === p.id ? "..." : "Xóa"}</span>
+                              {deletingProofId === p.id ? "..." : "Xóa"}
                             </button>
-                          </td>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* PC TABLE */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase text-[10px]">
+                          <th className="py-2.5">Hoạt động / Sự kiện</th>
+                          <th className="py-2.5">Hạng mục</th>
+                          <th className="py-2.5">Điểm</th>
+                          <th className="py-2.5">Trạng thái</th>
+                          <th className="py-2.5 text-center">Minh chứng</th>
+                          <th className="py-2.5 text-right">Thao tác</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {proofs.map((p, idx) => (
+                          <tr key={p.id || idx} className="hover:bg-slate-50">
+                            <td className="py-3 font-semibold text-slate-800">{p.title}</td>
+                            <td className="py-3 text-slate-600">{p.category_code}</td>
+                            <td className="py-3 font-bold text-[#EE6425]">+{p.points}</td>
+                            <td className="py-3">
+                              <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
+                                p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
+                              }`}>
+                                {p.status || "Đã ghi nhận"}
+                              </span>
+                            </td>
+                            <td className="py-3 text-center">
+                              <ProofLinks value={p.image} />
+                            </td>
+                            <td className="py-3 text-right">
+                              <button
+                                type="button"
+                                disabled={deletingProofId === p.id}
+                                onClick={() => handleDeleteProof(p)}
+                                className="text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 disabled:opacity-50"
+                                title="Xóa minh chứng này"
+                              >
+                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                </svg>
+                                <span>{deletingProofId === p.id ? "..." : "Xóa"}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
           </div>
@@ -691,89 +761,148 @@ export default function CongDRLPage() {
 
         {/* TAB 2: PHIẾU ĐRL (CHO PHÉP NHẬP TRỰC TIẾP SỐ ĐIỂM) */}
         {activeTab === "form" && (
-          <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200 space-y-6">
-            <div className="border-b border-slate-100 pb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-              <div>
-                <h2 className="text-base font-black text-[#004A52] uppercase">
-                  PHIẾU ĐÁNH GIÁ ĐIỂM RÈN LUYỆN ({selectedSemester})
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-3 sm:p-5 shadow-sm border border-slate-200 space-y-3 sm:space-y-4">
+            <div className="border-b border-slate-100 pb-2.5 sm:pb-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-black text-[#004A52] uppercase">
+                  PHIẾU ĐÁNH GIÁ ĐIỂM RÈN LUYỆN
                 </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Sinh viên tự nhập trực tiếp tổng số điểm đạt được cho từng tiểu mục (hệ thống tự động kiểm tra tổng điểm toàn phần không vượt quá giới hạn quy định).
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                  Nhập trực tiếp số điểm cho từng mục và đính kèm minh chứng nếu có.
                 </p>
               </div>
               <div className="flex-shrink-0">
-                <DRLStatusBadge status={drlStatus} size="md" />
+                <DRLStatusBadge status={drlStatus} size="sm" />
               </div>
             </div>
 
             {drlStatus === "Đã duyệt" && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-3">
-                <svg className="w-5 h-5 flex-shrink-0 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <div className="p-2.5 sm:p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+                <svg className="w-4 h-4 flex-shrink-0 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
-                <span>Phiếu đánh giá ĐRL đã được phê duyệt chính thức (<strong>{finalScore} điểm</strong>).</span>
+                <span>Phiếu ĐRL đã được phê duyệt chính thức (<strong>{finalScore} điểm</strong>).</span>
               </div>
             )}
 
-            <div className="space-y-6">
+            <div className="space-y-3 sm:space-y-4">
               {DRL_SECTIONS.map((section) => {
                 const sectionScore = getSectionScore(section);
                 return (
                   <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-                    <div className="bg-slate-100 p-3.5 flex justify-between items-center text-xs font-black text-[#004A52]">
-                      <span>{section.title} (Điểm tối đa phần này là {section.maxPoints} điểm)</span>
-                      <span className="bg-white px-3 py-1 rounded-xl border border-slate-200 text-[#EE6425]">
-                        Tổng phần: {sectionScore} / {section.maxPoints} đ
+                    <div className="bg-slate-100 px-3 py-2.5 flex items-center justify-between gap-2 text-xs font-black text-[#004A52]">
+                      <span className="leading-snug">{section.title}</span>
+                      <span className="bg-white px-2.5 py-1 rounded-lg border border-slate-200 text-[#EE6425] whitespace-nowrap flex-shrink-0 text-[11px]">
+                        {sectionScore} / {section.maxPoints} đ
                       </span>
                     </div>
 
-                    <div className="overflow-x-auto">
+                    {/* MOBILE: GỌN GÀNG, KHÔNG KHOẢNG TRỐNG THỪA */}
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {section.items.map((item) => {
+                        const currentScore = scores[item.id] ?? 0;
+
+                        return (
+                          <div key={item.id} className="p-2.5 space-y-1.5 text-xs">
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="min-w-0 flex-1">
+                                <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
+                                <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">{item.subtext}</span>
+                              </div>
+                              <div className="flex flex-col items-end flex-shrink-0">
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  disabled={!isSemesterOpen}
+                                  min="0"
+                                  placeholder="0"
+                                  value={currentScore === 0 ? "" : currentScore}
+                                  onChange={(e) => handleDirectScoreChange(item.id, e.target.value === "" ? 0 : Number(e.target.value))}
+                                  className="w-14 h-8 border border-slate-300 rounded-lg text-center font-bold text-sm text-[#EE6425] placeholder:text-slate-300 outline-none bg-white focus:border-[#EE6425] disabled:bg-slate-100"
+                                />
+                                <span className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{item.maxLabel}</span>
+                              </div>
+                            </div>
+
+                            {(isSemesterOpen || itemProofs[item.id]) && (
+                              <div className="space-y-1">
+                                {isSemesterOpen && (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={itemProofs[item.id] || ""}
+                                      onChange={(e) => setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                                      placeholder="Link minh chứng..."
+                                      className="flex-1 min-w-0 h-8 border border-slate-200 rounded-lg px-2.5 text-[11px] outline-none focus:border-[#EE6425] bg-slate-50/70"
+                                    />
+                                    <label className="cursor-pointer h-8 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 px-2.5 rounded-lg flex items-center justify-center text-[11px] font-bold transition flex-shrink-0 whitespace-nowrap">
+                                      <span>{uploadingItemId === item.id ? "..." : "Tải tệp"}</span>
+                                      <input
+                                        type="file"
+                                        multiple
+                                        accept="image/*,.pdf"
+                                        disabled={uploadingItemId !== null}
+                                        onChange={(e) => handleFileUploadItem(item.id, item.title, item.max, e)}
+                                        className="hidden"
+                                      />
+                                    </label>
+                                  </div>
+                                )}
+                                <ProofLinks value={itemProofs[item.id]} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* PC TABLE */}
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead>
                           <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-[11px]">
-                            <th className="py-2.5 px-4 w-4/12">Nội dung đánh giá</th>
-                            <th className="py-2.5 px-2 text-center w-24">Quy định</th>
-                            <th className="py-2.5 px-2 text-center w-28">Nhập Số Điểm</th>
-                            <th className="py-2.5 px-4 text-center w-4/12">Minh chứng đính kèm</th>
+                            <th className="py-2 px-3 w-5/12">Nội dung đánh giá</th>
+                            <th className="py-2 px-2 text-center w-24">Quy định</th>
+                            <th className="py-2 px-2 text-center w-24">Số điểm</th>
+                            <th className="py-2 px-3 text-center w-4/12">Minh chứng đính kèm</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {section.items.map((item) => {
-                            const currentScore = scores[item.id] !== undefined ? scores[item.id] : 0;
+                            const currentScore = scores[item.id] ?? 0;
 
                             return (
                               <tr key={item.id} className="hover:bg-slate-50/80">
-                                <td className="py-3 px-4 text-slate-700">
+                                <td className="py-2.5 px-3 text-slate-700">
                                   <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
-                                  <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.subtext}</span>
+                                  <span className="block text-[11px] italic text-slate-500 mt-0.5 leading-snug">{item.subtext}</span>
                                 </td>
-                                <td className="py-3 px-2 text-center font-bold text-slate-600 align-top pt-4">
+                                <td className="py-2.5 px-2 text-center font-bold text-slate-600 whitespace-nowrap">
                                   {item.maxLabel}
                                 </td>
-                                <td className="py-3 px-2 text-center align-top pt-3">
-                                  <div className="flex flex-col items-center">
-                                    <input
-                                      type="number"
-                                      disabled={!isSemesterOpen}
-                                      min="0"
-                                      value={currentScore}
-                                      onChange={(e) => handleDirectScoreChange(item.id, Number(e.target.value))}
-                                      className="w-16 border border-slate-300 rounded-lg px-2 py-1.5 text-center font-bold text-[#EE6425] outline-none disabled:bg-slate-100"
-                                    />
-                                    <span className="text-[10px] text-slate-400 mt-1">Đã nhập: {currentScore} đ</span>
-                                  </div>
+                                <td className="py-2.5 px-2 text-center">
+                                  <input
+                                    type="number"
+                                    inputMode="numeric"
+                                    disabled={!isSemesterOpen}
+                                    min="0"
+                                    placeholder="0"
+                                    value={currentScore === 0 ? "" : currentScore}
+                                    onChange={(e) => handleDirectScoreChange(item.id, e.target.value === "" ? 0 : Number(e.target.value))}
+                                    className="w-14 h-8 border border-slate-300 rounded-lg px-1.5 text-center font-bold text-[#EE6425] placeholder:text-slate-300 outline-none focus:border-[#EE6425] disabled:bg-slate-100"
+                                  />
                                 </td>
-                                <td className="py-3 px-4 align-top pt-3">
+                                <td className="py-2.5 px-3">
                                   {isSemesterOpen ? (
                                     <div className="flex items-center gap-1.5">
-                                      <textarea
-                                        rows={2}
+                                      <input
+                                        type="text"
                                         value={itemProofs[item.id] || ""}
                                         onChange={(e) => setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                                        placeholder="Mỗi dòng một liên kết minh chứng"
-                                        className="flex-1 border border-slate-300 rounded-lg px-2 py-1 text-[11px] outline-none focus:border-[#EE6425]"
+                                        placeholder="Link minh chứng..."
+                                        className="flex-1 min-w-0 h-8 border border-slate-300 rounded-lg px-2 text-[11px] outline-none focus:border-[#EE6425]"
                                       />
-                                      <label className="cursor-pointer bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 px-2 py-1 rounded-lg flex items-center justify-center gap-1 text-[11px] font-bold transition flex-shrink-0">
+                                      <label className="cursor-pointer h-8 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 px-2.5 rounded-lg flex items-center justify-center text-[11px] font-bold transition flex-shrink-0 whitespace-nowrap">
                                         <span>{uploadingItemId === item.id ? "..." : "Tải tệp"}</span>
                                         <input
                                           type="file"
@@ -799,7 +928,7 @@ export default function CongDRLPage() {
               })}
             </div>
 
-            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-4 bg-orange-50/50 p-4 rounded-2xl">
+            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-3 bg-orange-50/50 p-3.5 rounded-2xl text-center sm:text-left">
               <div>
                 <span className="text-xs text-slate-500 block">TỔNG ĐIỂM TỰ CHẤM:</span>
                 <span className="text-2xl font-black text-[#EE6425]">{grandTotalScore} / 100 điểm</span>
@@ -809,7 +938,7 @@ export default function CongDRLPage() {
                 <button
                   disabled={uploadingItemId !== null}
                   onClick={handleSubmitDRLForm}
-                  className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow-md transition uppercase tracking-wider"
+                  className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow-md transition uppercase tracking-wider"
                 >
                   NỘP PHIẾU ĐIỂM RÈN LUYỆN VỀ BCH CHI ĐOÀN
                 </button>
@@ -822,7 +951,7 @@ export default function CongDRLPage() {
 
         {/* TAB 3 */}
         {activeTab === "result" && (
-          <div className="bg-white rounded-3xl p-8 shadow-sm border border-slate-200 text-center space-y-4">
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-8 shadow-sm border border-slate-200 text-center space-y-4">
             <h2 className="text-base font-black text-[#004A52] uppercase">
               KẾT QUẢ ĐIỂM RÈN LUYỆN ({selectedSemester})
             </h2>

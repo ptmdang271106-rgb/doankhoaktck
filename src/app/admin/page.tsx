@@ -80,18 +80,41 @@ const EVENT_CRITERIA_OPTIONS = [
   { code: "V.8", label: "V.8 Giấy khen tập thể của Đoàn trao tặng", max: 2 },
 ];
 
+type SupportRequest = {
+  id: number;
+  full_name: string;
+  mssv: string | null;
+  student_class: string | null;
+  email: string | null;
+  zalo_phone: string | null;
+  category: string;
+  subject: string;
+  message: string;
+  status: "new" | "processing" | "resolved";
+  created_at: string;
+};
+
+const getAboutLabel = (key: string) => {
+  if (key === "about_lienchihoi") return "Liên chi hội KTCK";
+  if (key === "about_truyenthong_sukien") return "Ban Truyền thông và Sự kiện";
+  return "Đoàn khoa KTCK";
+};
+
 
 export default function AdminDashboard() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [activeTab, setActiveTab] = useState<"students" | "officers" | "semesters" | "review" | "events" | "posts" | "about" | "banners">("students");
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"students" | "officers" | "semesters" | "review" | "events" | "posts" | "about" | "banners" | "support">("students");
   
   const [students, setStudents] = useState<any[]>([]);
   const [officers, setOfficers] = useState<any[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
   const [semesters, setSemesters] = useState<any[]>([]);
+  const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
+  const [supportFilter, setSupportFilter] = useState<"all" | SupportRequest["status"]>("all");
 
   // State sinh viên
   const [studentInputMode, setStudentInputMode] = useState<"paste" | "manual" | "file">("paste");
@@ -312,6 +335,12 @@ export default function AdminDashboard() {
     const { data: semData } = await supabase.from("drl_semesters").select("*").order("created_at", { ascending: false });
     if (semData) setSemesters(semData);
 
+    const { data: supportData } = await supabase
+      .from("student_support_requests")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (supportData) setSupportRequests(supportData as SupportRequest[]);
+
     const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score");
     if (subData) {
       const map: Record<string, any> = {};
@@ -320,6 +349,42 @@ export default function AdminDashboard() {
         map[sub.mssv] = sub;
       });
       setSubmissionsMap(map);
+    }
+  };
+
+  const updateSupportStatus = async (id: number, status: SupportRequest["status"]) => {
+    const { error } = await supabase
+      .from("student_support_requests")
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq("id", id);
+    if (error) {
+      alert("Không cập nhật được trạng thái: " + error.message);
+      return;
+    }
+    setSupportRequests((requests) => requests.map((request) => request.id === id ? { ...request, status } : request));
+  };
+
+  const deleteSupportRequest = async (id: number) => {
+    if (!confirm("Xóa câu hỏi hỗ trợ này?")) return;
+    const { error } = await supabase.from("student_support_requests").delete().eq("id", id);
+    if (error) {
+      alert("Không xóa được câu hỏi: " + error.message);
+      return;
+    }
+    setSupportRequests((requests) => requests.filter((request) => request.id !== id));
+  };
+
+  const openSupportReply = (request: SupportRequest, channel: "email" | "zalo") => {
+    void updateSupportStatus(request.id, "processing");
+    if (channel === "zalo" && request.zalo_phone) {
+      const phone = request.zalo_phone.replace(/\D/g, "");
+      window.open(`https://zalo.me/${phone}`, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (channel === "email" && request.email) {
+      const subject = encodeURIComponent(`[Hỗ trợ sinh viên] ${request.subject}`);
+      const body = encodeURIComponent(`Chào ${request.full_name},\n\nĐoàn khoa phản hồi câu hỏi của bạn:\n\n\n\nTrân trọng,\nĐoàn khoa KTCK`);
+      window.location.href = `mailto:${request.email}?subject=${subject}&body=${body}`;
     }
   };
 
@@ -402,7 +467,7 @@ export default function AdminDashboard() {
     if (error) {
       alert("Lỗi lưu nội dung: " + error.message);
     } else {
-      alert(`Đã lưu nội dung ${aboutTargetKey === "about_lienchihoi" ? "Liên chi hội KTCK" : "Đoàn khoa KTCK"} thành công!`);
+      alert(`Đã lưu nội dung ${getAboutLabel(aboutTargetKey)} thành công!`);
     }
   };
 
@@ -1100,23 +1165,40 @@ export default function AdminDashboard() {
   if (!currentUser) return null;
 
   return (
-    <main className="min-h-screen bg-slate-100 py-4 sm:py-8 px-2 sm:px-6 lg:px-8 font-sans antialiased text-slate-800">      <div className="max-w-7xl mx-auto">
+    <main className="min-h-screen bg-slate-100 py-3 sm:py-6 px-2 sm:px-4 lg:px-6 font-sans antialiased text-slate-800">
+      <div className="max-w-[1480px] mx-auto">
         
         {/* HEADER TỐI GIẢN */}
-        <div className="bg-white px-3.5 py-3 sm:px-6 sm:py-4 rounded-2xl shadow-xs border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 sm:gap-4 mb-4 sm:mb-6">
-          <div className="flex items-center gap-3 sm:gap-4 w-full sm:w-auto">
-            <Link href="/" className="flex-shrink-0">
+        <div className="bg-white px-3.5 py-2.5 sm:px-5 sm:py-3.5 rounded-2xl shadow-xs border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 mb-4">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 w-full sm:w-auto sm:flex-1">
+            {/* NÚT 3 GẠCH MỞ/THU MENU DỌC TRÊN MOBILE */}
+            <button
+              type="button"
+              aria-label={isMobileNavOpen ? "Thu gọn menu quản trị" : "Mở menu quản trị"}
+              aria-expanded={isMobileNavOpen}
+              onClick={() => setIsMobileNavOpen((prev) => !prev)}
+              className="lg:hidden flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#004A52] flex-shrink-0 transition cursor-pointer"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                {isMobileNavOpen ? (
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M6 18L18 6M6 6l12 12" />
+                ) : (
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M4 6h16M4 12h16M4 18h16" />
+                )}
+              </svg>
+            </button>
+            <Link href="/" className="min-w-0 flex-1 sm:flex-initial">
               <img
                 src={siteImages.logo}
                 alt="Logo Đoàn Khoa"
-                className="h-8 sm:h-11 w-auto object-contain cursor-pointer"
+                className="h-7 sm:h-10 w-auto max-w-full object-contain object-left cursor-pointer"
               />
             </Link>
-            <div className="border-l border-slate-200 pl-3 min-w-0">
-              <h1 className="text-xs sm:text-base font-extrabold text-[#004A52] tracking-tight">
+            <div className="hidden sm:block border-l border-slate-200 pl-3 min-w-0">
+              <h1 className="text-base font-extrabold text-[#004A52] tracking-tight truncate">
                 Quản trị hệ thống
               </h1>
-              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+              <p className="text-xs text-slate-500 mt-0.5 truncate">
                 <span className="font-semibold text-slate-700">
                   {currentUser?.fullName?.replace(/\s*\([^)]*\)/g, "").trim() || "Ban Chấp hành Đoàn Khoa"}
                 </span>
@@ -1128,46 +1210,78 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-shrink-0 whitespace-nowrap self-end sm:self-center">
-            <Link
-              href="/"
-              className="text-xs font-bold text-slate-600 hover:text-[#007A87] px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl hover:bg-slate-50 border border-slate-200 transition whitespace-nowrap"
-            >
-              Về trang chủ
-            </Link>
-            <button
-              onClick={() => {
-                // Xóa phiên local trước để nút đăng xuất không bị kẹt khi server lỗi.
-                localStorage.removeItem("ctut_current_user");
-                sessionStorage.removeItem("ctut_current_user");
-                router.replace("/dang-nhap");
-                void Promise.allSettled([
-                  endImageSession(),
-                  supabase.auth.signOut({ scope: "local" }),
-                ]);
-              }}
-              className="bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl border border-red-100 transition cursor-pointer whitespace-nowrap"
-            >
-              Đăng xuất
-            </button>
+          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto pt-2 border-t border-slate-100 sm:border-0 sm:pt-0 flex-shrink-0 whitespace-nowrap">
+            <span className="sm:hidden text-[11px] font-bold text-[#004A52] truncate">
+              Quản trị • {currentUser?.role === "super_admin" ? "Admin Tối Cao" : "Cán bộ Chi đoàn"}
+            </span>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <Link
+                href="/"
+                className="text-xs font-bold text-slate-600 hover:text-[#007A87] px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl hover:bg-slate-50 border border-slate-200 transition whitespace-nowrap"
+              >
+                Về trang chủ
+              </Link>
+              <button
+                onClick={() => {
+                  // Xóa phiên local trước để nút đăng xuất không bị kẹt khi server lỗi.
+                  localStorage.removeItem("ctut_current_user");
+                  sessionStorage.removeItem("ctut_current_user");
+                  router.replace("/dang-nhap");
+                  void Promise.allSettled([
+                    endImageSession(),
+                    supabase.auth.signOut({ scope: "local" }),
+                  ]);
+                }}
+                className="bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl border border-red-100 transition cursor-pointer whitespace-nowrap"
+              >
+                Đăng xuất
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* TAB NAVIGATION */}
-        <div inert={savingContent} className="flex items-center gap-1.5 sm:gap-2 mb-4 sm:mb-6 overflow-x-auto pb-2 -mx-2 px-2 sm:mx-0 sm:px-0 no-scrollbar sm:flex-wrap">
+        <div className="lg:grid lg:grid-cols-[190px_minmax(0,1fr)] lg:items-start lg:gap-4">
+        {/* BACKDROP MENU DỌC TRÊN MOBILE */}
+        {isMobileNavOpen && (
+          <div
+            onClick={() => setIsMobileNavOpen(false)}
+            className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] lg:hidden"
+          />
+        )}
+
+        {/* MENU DỌC: Ngăn kéo dọc bên trái trên mobile (nút 3 gạch), sidebar gọn cố định trên PC */}
+        <nav
+          inert={savingContent}
+          aria-label="Menu quản trị"
+          className={`${
+            isMobileNavOpen
+              ? "fixed inset-y-0 left-0 z-50 flex w-64 bg-white p-4 shadow-2xl overflow-y-auto"
+              : "hidden"
+          } lg:static lg:z-20 lg:flex lg:w-auto lg:rounded-2xl lg:border lg:border-slate-200 lg:bg-white lg:p-2 lg:shadow-sm lg:sticky lg:top-3 flex-col gap-1`}
+        >
+          <div className="lg:hidden flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100">
+            <span className="text-xs font-black text-[#004A52] uppercase">Menu quản trị</span>
+            <button
+              type="button"
+              onClick={() => setIsMobileNavOpen(false)}
+              className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 font-bold text-sm flex items-center justify-center"
+            >
+              ×
+            </button>
+          </div>
           <button
-            onClick={() => setActiveTab("students")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "students" ? "bg-[#EE6425] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("students"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "students" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
             Quản lý Sinh viên ({students.length})
           </button>
 
           <button
-            onClick={() => setActiveTab("about")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "about" ? "bg-[#EE6425] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("about"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "about" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
             Quản lý Giới thiệu
@@ -1175,9 +1289,9 @@ export default function AdminDashboard() {
 
           {currentUser?.role === "super_admin" && (
             <button
-              onClick={() => setActiveTab("officers")}
-              className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-                activeTab === "officers" ? "bg-[#004A52] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+              onClick={() => { setActiveTab("officers"); setIsMobileNavOpen(false); }}
+              className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+                activeTab === "officers" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
               }`}
             >
               Cán bộ BCH Chi đoàn ({officers.length})
@@ -1185,98 +1299,109 @@ export default function AdminDashboard() {
           )}
 
           <button
-            onClick={() => setActiveTab("semesters")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "semesters" ? "bg-[#004A52] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("semesters"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "semesters" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
             Quản lý Học kỳ ĐRL
           </button>
 
           <button
-            onClick={() => setActiveTab("review")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "review" ? "bg-[#EE6425] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("review"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "review" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
             Duyệt ĐRL Chi Đoàn
           </button>
 
           <button
-            onClick={() => setActiveTab("events")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "events" ? "bg-[#EE6425] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("events"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "events" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
             Sự kiện & Điểm danh ({events.length})
           </button>
 
           <button
-            onClick={() => setActiveTab("posts")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "posts" ? "bg-[#EE6425] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("posts"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "posts" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
-            Quản lý Bài viết & Chuyên mục ({posts.length})
+            Bài viết & Chuyên mục ({posts.length})
           </button>
 
           <button
-            onClick={() => setActiveTab("banners")}
-            className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap flex-shrink-0 transition ${
-              activeTab === "banners" ? "bg-[#EE6425] text-white shadow" : "bg-white text-slate-600 hover:bg-slate-50 border border-slate-200"
+            onClick={() => { setActiveTab("support"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "support" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            Hỗ trợ sinh viên ({supportRequests.filter((request) => request.status === "new").length})
+          </button>
+
+          <button
+            onClick={() => { setActiveTab("banners"); setIsMobileNavOpen(false); }}
+            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+              activeTab === "banners" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
             Quản lý Banner ({banners.length})
           </button>
-        </div>
+        </nav>
+
+        <section className="min-w-0">
 
         {/* TAB 1: SINH VIÊN */}
         {activeTab === "students" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <form onSubmit={addClass} className="space-y-2 border-b border-slate-100 pb-4">
-                <label htmlFor="new-class" className="text-sm font-bold text-[#004A52]">Thêm lớp học</label>
-                <div className="flex gap-2">
-                  <input id="new-class" required value={newClass} onChange={e => setNewClass(e.target.value)} placeholder="Tên lớp học" className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-                  <button disabled={addingClass || !newClass.trim()} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{addingClass ? "Đang lưu…" : "Thêm lớp"}</button>
+          <div className="grid grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)] gap-4 items-start">
+            <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+              <form onSubmit={addClass} className="space-y-1.5 border-b border-slate-100 pb-3">
+                <label htmlFor="new-class" className="text-xs font-bold text-[#004A52]">Thêm lớp học</label>
+                <div className="flex gap-1.5">
+                  <input id="new-class" required value={newClass} onChange={e => setNewClass(e.target.value)} placeholder="Tên lớp học" className="min-w-0 flex-1 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-[#007A87]" />
+                  <button disabled={addingClass || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50 whitespace-nowrap">{addingClass ? "Lưu…" : "Thêm"}</button>
                 </div>
               </form>
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <h3 className="text-sm font-bold text-[#004A52]">Thêm sinh viên / Đoàn viên</h3>
+              <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 gap-2">
+                <h3 className="text-xs font-bold text-[#004A52]">Thêm sinh viên</h3>
                 <button
                   type="button"
                   onClick={handleDownloadSampleTemplate}
-                  className="text-xs font-bold text-[#007A87] hover:underline bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200"
+                  className="text-[11px] font-bold text-[#007A87] hover:underline bg-teal-50 px-2 py-1 rounded-md border border-teal-200 whitespace-nowrap"
                 >
-                  Tải form Excel mẫu
+                  Form Excel mẫu
                 </button>
               </div>
 
-              <label className="block text-xs font-bold text-slate-700">
+              <label className="block text-[11px] font-bold text-slate-700">
                 Lớp nhận sinh viên *
-                <select required value={enrollmentClass} onChange={e => setEnrollmentClass(e.target.value)} className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                <select required value={enrollmentClass} onChange={e => setEnrollmentClass(e.target.value)} className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
                   <option value="">Chọn lớp học</option>
                   {classNames.map(name => <option key={name} value={name}>{name}</option>)}
                 </select>
               </label>
-              <fieldset disabled={!enrollmentClass} className="space-y-4 disabled:opacity-60">
-              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl text-xs font-bold text-slate-600">
-                <button type="button" onClick={() => setStudentInputMode("paste")} className={`py-1.5 rounded-lg transition ${studentInputMode === "paste" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Dán từ Excel</button>
-                <button type="button" onClick={() => setStudentInputMode("manual")} className={`py-1.5 rounded-lg transition ${studentInputMode === "manual" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Nhập thủ công</button>
-                <button type="button" onClick={() => setStudentInputMode("file")} className={`py-1.5 rounded-lg transition ${studentInputMode === "file" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Tải file lên</button>
+              <fieldset disabled={!enrollmentClass} className="space-y-3 disabled:opacity-60">
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold text-slate-600">
+                <button type="button" onClick={() => setStudentInputMode("paste")} className={`py-1 rounded-lg transition ${studentInputMode === "paste" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Excel</button>
+                <button type="button" onClick={() => setStudentInputMode("manual")} className={`py-1 rounded-lg transition ${studentInputMode === "manual" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Thủ công</button>
+                <button type="button" onClick={() => setStudentInputMode("file")} className={`py-1 rounded-lg transition ${studentInputMode === "file" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Tải file</button>
               </div>
 
               {studentInputMode === "paste" && (
                 <div className="space-y-2">
-                  <p className="text-[11px] text-slate-500">Dán cột MSSV và họ tên từ Excel. Tất cả sinh viên trong lần nhập này sẽ vào lớp đã chọn.</p>
+                  <p className="text-[11px] text-slate-500 leading-snug">Dán cột MSSV, họ tên từ Excel để thêm vào lớp đã chọn.</p>
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={pasteData}
                     onChange={(e) => setPasteData(e.target.value)}
-                    placeholder="CNDT2411081	Phạm Thái Minh Đăng	CNKT Tự động hóa K2024"
-                    className="w-full border border-slate-300 rounded-xl p-3 text-xs font-mono bg-white outline-none focus:border-[#EE6425]"
+                    placeholder="CNDT2411081	Phạm Thái Minh Đăng"
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-[11px] font-mono bg-white outline-none focus:border-[#EE6425]"
                   ></textarea>
-                  <button type="button" onClick={handleProcessPasteData} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl transition text-xs uppercase shadow">
+                  <button type="button" onClick={handleProcessPasteData} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-xl transition text-[11px] uppercase shadow">
                     Lưu danh sách sinh viên
                   </button>
                 </div>
@@ -1340,26 +1465,26 @@ export default function AdminDashboard() {
               </fieldset>
             </div>
 
-            <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-200">
-                <h2 className="text-base font-bold text-[#004A52]">
+            <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200 shadow-sm min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5 pb-3 border-b border-slate-200">
+                <h2 className="text-sm sm:text-base font-bold text-[#004A52]">
                   Danh sách sinh viên ({visibleStudents.length})
                 </h2>
                 {students.length > 0 && !studentClassFilter && !studentSearch && (
-                  <button onClick={handleDeleteAllStudents} className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow">
+                  <button onClick={handleDeleteAllStudents} className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow self-start sm:self-auto">
                     Xóa tất cả danh sách
                   </button>
                 )}
               </div>
 
               {/* BỘ LỌC LỚP, CHỌN TRẠNG THÁI PHIẾU ĐRL & TÌM KIẾM SINH VIÊN */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Lọc theo lớp học</label>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Lọc theo lớp học</label>
                   <select
                     value={studentClassFilter}
                     onChange={e => setStudentClassFilter(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#EE6425]"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#EE6425]"
                   >
                     <option value="">Tất cả lớp ({students.length})</option>
                     {classNames.map(name => {
@@ -1369,11 +1494,11 @@ export default function AdminDashboard() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Chọn phiếu ĐRL</label>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Chọn phiếu ĐRL</label>
                   <select
                     value={studentDrlFilter}
                     onChange={e => setStudentDrlFilter(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#EE6425]"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#EE6425]"
                   >
                     <option value="Tất cả">Tất cả trạng thái</option>
                     <option value="Chưa nộp">Chưa nộp</option>
@@ -1382,13 +1507,13 @@ export default function AdminDashboard() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Tìm kiếm sinh viên</label>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Tìm kiếm sinh viên</label>
                   <input
                     type="text"
                     placeholder="Tìm theo MSSV hoặc họ tên..."
                     value={studentSearch}
                     onChange={e => setStudentSearch(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-[#EE6425]"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#EE6425]"
                   />
                 </div>
               </div>
@@ -1398,138 +1523,226 @@ export default function AdminDashboard() {
                   {students.length === 0 ? "Chưa có sinh viên nào." : "Không tìm thấy sinh viên nào phù hợp với bộ lọc."}
                 </div>
               ) : (
-                <div className="overflow-x-auto -mx-3.5 px-3.5 sm:mx-0 sm:px-0">
-                  <table className="w-full text-left text-xs min-w-[680px]">
-                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                      <tr>
-                        <th className="p-2.5">MSSV</th>
-                        <th className="p-2.5">Họ và tên</th>
-                        <th className="p-2.5">Lớp</th>
-                        <th className="p-2.5">Sổ Đoàn</th>
-                        <th className="p-2.5">Phiếu ĐRL</th>
-                        <th className="p-2.5">Đoàn/Đảng</th>
-                        <th className="p-2.5 text-center">Thao tác</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {visibleStudents.map((s, idx) => {
-                        const isEditing = editingMssv === s.mssv;
-                        const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
-                        const drlStatus = getDRLStatus(sub);
+                <>
+                  {/* GIAO DIỆN THẺ GỌN TRÊN MOBILE (CUỘN RIÊNG PHẦN DANH SÁCH) */}
+                  <div className="md:hidden space-y-2.5 max-h-[65vh] overflow-y-auto pr-1">
+                    {visibleStudents.map((s, idx) => {
+                      const isEditing = editingMssv === s.mssv;
+                      const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
+                      const drlStatus = getDRLStatus(sub);
 
-                        if (isEditing) {
+                      if (isEditing) {
+                        return (
+                          <div key={s.mssv || idx} className="p-3 rounded-xl bg-orange-50/80 border border-[#EE6425]/50 space-y-2 text-xs">
+                            <div className="flex justify-between items-center">
+                              <span className="font-bold text-[#007A87]">{s.mssv}</span>
+                              <div className="space-x-2">
+                                <button type="button" disabled={editSaving} onClick={() => handleSaveStudentInlineOrModal(s.mssv)} className="text-emerald-700 font-bold">
+                                  {editSaving ? "Đang lưu..." : "Lưu"}
+                                </button>
+                                <button type="button" onClick={() => setEditingMssv(null)} className="text-slate-500 font-bold">Hủy</button>
+                              </div>
+                            </div>
+                            <input type="text" value={editFullName} onChange={e => setEditFullName(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white font-bold" placeholder="Họ và tên" />
+                            <div className="grid grid-cols-2 gap-2">
+                              <select value={editClass} onChange={e => setEditClass(e.target.value)} className="border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white">
+                                {classNames.map(name => <option key={name} value={name}>{name}</option>)}
+                              </select>
+                              <input type="text" value={editBirthPlace} onChange={e => setEditBirthPlace(e.target.value)} className="border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white" placeholder="Nơi sinh" />
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <select value={editSoDoan} onChange={e => setEditSoDoan(e.target.value)} className="border border-slate-300 rounded-lg px-1.5 py-1.5 text-xs bg-white">
+                                <option value="Đã nộp">Đã nộp</option>
+                                <option value="Chưa nộp">Chưa nộp</option>
+                              </select>
+                              <select value={editDrlStatus} onChange={e => setEditDrlStatus(e.target.value)} className="border border-slate-300 rounded-lg px-1.5 py-1.5 text-xs bg-white">
+                                <option value="Chưa nộp">Chưa nộp</option>
+                                <option value="Đã nộp">Đã nộp</option>
+                                <option value="Đã duyệt">Đã duyệt</option>
+                              </select>
+                              <input type="date" value={editUnionDate} onChange={e => setEditUnionDate(e.target.value)} className="border border-slate-300 rounded-lg px-1 py-1.5 text-[11px] bg-white" />
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={s.mssv || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-800">{s.full_name}</div>
+                              <div className="font-mono font-bold text-[#007A87] text-[11px]">{s.mssv} • <span className="font-sans font-normal text-slate-600">{s.student_class}</span></div>
+                            </div>
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              <button type="button" onClick={() => handleStartInlineEdit(s)} className="text-[#007A87] font-bold">Sửa</button>
+                              <button type="button" onClick={() => handleDeleteSingleStudent(s.mssv, s.full_name)} className="text-red-600 font-bold">Xóa</button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
+                            <span>Nơi sinh: <strong className="text-slate-700">{s.birth_place || "—"}</strong></span>
+                            <span>
+                              Sổ Đoàn:{" "}
+                              <span className={`inline-block whitespace-nowrap px-2 py-0.5 rounded font-bold text-[10px] ${s.so_doan === "Đã nộp" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
+                                {s.so_doan || "Chưa nộp"}
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              ĐRL: <DRLStatusBadge status={drlStatus} size="sm" />
+                            </span>
+                            <span>
+                              {s.chua_ket_nap_doan ? <span className="text-red-600 font-bold">Chưa vào Đoàn</span> : `Đoàn: ${s.union_date || "Có"}`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* GIAO DIỆN BẢNG ĐẦY ĐỦ TRÊN PC (HIỂN THỊ TRỌN VẸN KHÔNG KÉO NGANG, CUỘN RIÊNG DANH SÁCH) */}
+                  <div className="hidden md:block max-h-[calc(100vh-260px)] min-h-[380px] overflow-y-auto pr-1">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 sticky top-0 z-10 shadow-2xs">
+                        <tr>
+                          <th className="py-2 px-1.5 whitespace-nowrap">MSSV</th>
+                          <th className="py-2 px-1.5">Họ và tên</th>
+                          <th className="py-2 px-1.5">Lớp</th>
+                          <th className="py-2 px-1.5 whitespace-nowrap">Nơi sinh</th>
+                          <th className="py-2 px-1.5 whitespace-nowrap">Sổ Đoàn</th>
+                          <th className="py-2 px-1.5 whitespace-nowrap">Phiếu ĐRL</th>
+                          <th className="py-2 px-1.5 whitespace-nowrap">Đoàn/Đảng</th>
+                          <th className="py-2 px-1.5 text-center whitespace-nowrap">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {visibleStudents.map((s, idx) => {
+                          const isEditing = editingMssv === s.mssv;
+                          const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
+                          const drlStatus = getDRLStatus(sub);
+
+                          if (isEditing) {
+                            return (
+                              <tr key={s.mssv || idx} className="bg-orange-50/80 border-2 border-[#EE6425]/50">
+                                <td className="py-1.5 px-1.5 font-bold text-[#007A87] whitespace-nowrap">{s.mssv}</td>
+                                <td className="py-1.5 px-1">
+                                  <input
+                                    type="text"
+                                    required
+                                    value={editFullName}
+                                    onChange={e => setEditFullName(e.target.value)}
+                                    className="w-full border border-slate-300 rounded-lg px-1.5 py-1 text-[11px] outline-none focus:border-[#EE6425] bg-white font-bold text-slate-800"
+                                    placeholder="Họ và tên..."
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1">
+                                  <select
+                                    value={editClass}
+                                    onChange={e => setEditClass(e.target.value)}
+                                    className="w-full border border-slate-300 rounded-lg px-1 py-1 text-[11px] outline-none bg-white focus:border-[#EE6425]"
+                                  >
+                                    {classNames.map(name => (
+                                      <option key={name} value={name}>{name}</option>
+                                    ))}
+                                  </select>
+                                </td>
+                                <td className="py-1.5 px-1">
+                                  <input
+                                    type="text"
+                                    value={editBirthPlace}
+                                    onChange={e => setEditBirthPlace(e.target.value)}
+                                    className="w-20 border border-slate-300 rounded-lg px-1.5 py-1 text-[11px] outline-none bg-white focus:border-[#EE6425]"
+                                    placeholder="Nơi sinh"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1">
+                                  <select
+                                    value={editSoDoan}
+                                    onChange={e => setEditSoDoan(e.target.value)}
+                                    className="border border-slate-300 rounded-lg px-1 py-1 text-[11px] outline-none bg-white focus:border-[#EE6425]"
+                                  >
+                                    <option value="Đã nộp">Đã nộp</option>
+                                    <option value="Chưa nộp">Chưa nộp</option>
+                                  </select>
+                                </td>
+                                <td className="py-1.5 px-1">
+                                  <select
+                                    value={editDrlStatus}
+                                    onChange={e => setEditDrlStatus(e.target.value)}
+                                    className="border border-slate-300 rounded-lg px-1 py-1 text-[11px] outline-none bg-white focus:border-[#EE6425]"
+                                  >
+                                    <option value="Chưa nộp">Chưa nộp</option>
+                                    <option value="Đã nộp">Đã nộp</option>
+                                    <option value="Đã duyệt">Đã duyệt</option>
+                                  </select>
+                                </td>
+                                <td className="py-1.5 px-1">
+                                  <input
+                                    type="date"
+                                    value={editUnionDate}
+                                    onChange={e => setEditUnionDate(e.target.value)}
+                                    className="border border-slate-300 rounded-lg px-1 py-1 text-[11px] outline-none bg-white focus:border-[#EE6425]"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-1.5 text-center whitespace-nowrap space-x-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={editSaving}
+                                    onClick={() => handleSaveStudentInlineOrModal(s.mssv)}
+                                    className="text-emerald-700 hover:text-emerald-900 font-bold hover:underline cursor-pointer disabled:opacity-50"
+                                  >
+                                    {editSaving ? "Lưu..." : "Lưu"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingMssv(null)}
+                                    className="text-slate-500 hover:text-slate-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          }
+
                           return (
-                            <tr key={s.mssv || idx} className="bg-orange-50/80 border-2 border-[#EE6425]/50">
-                              <td className="p-2 font-bold text-[#007A87] whitespace-nowrap">{s.mssv}</td>
-                              <td className="p-2">
-                                <input
-                                  type="text"
-                                  required
-                                  value={editFullName}
-                                  onChange={e => setEditFullName(e.target.value)}
-                                  className="w-full border border-slate-300 rounded-lg px-2 py-1 text-xs outline-none focus:border-[#EE6425] bg-white font-bold text-slate-800"
-                                  placeholder="Họ và tên..."
-                                />
+                            <tr key={s.mssv || idx} className="hover:bg-slate-50">
+                              <td className="py-2 px-1.5 font-bold text-[#007A87] whitespace-nowrap">{s.mssv}</td>
+                              <td className="py-2 px-1.5 font-medium text-slate-800">{s.full_name}</td>
+                              <td className="py-2 px-1.5 text-slate-600">{s.student_class}</td>
+                              <td className="py-2 px-1.5 text-slate-600 whitespace-nowrap">{s.birth_place || "—"}</td>
+                              <td className="py-2 px-1.5 whitespace-nowrap">
+                                <span className={`inline-block whitespace-nowrap px-2 py-0.5 rounded font-bold text-[10px] ${s.so_doan === "Đã nộp" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
+                                  {s.so_doan || "Chưa nộp"}
+                                </span>
                               </td>
-                              <td className="p-2">
-                                <select
-                                  value={editClass}
-                                  onChange={e => setEditClass(e.target.value)}
-                                  className="w-full border border-slate-300 rounded-lg px-1.5 py-1 text-xs outline-none bg-white focus:border-[#EE6425]"
-                                >
-                                  {classNames.map(name => (
-                                    <option key={name} value={name}>{name}</option>
-                                  ))}
-                                </select>
+                              <td className="py-2 px-1.5 whitespace-nowrap">
+                                <DRLStatusBadge status={drlStatus} size="sm" />
                               </td>
-                              <td className="p-2">
-                                <select
-                                  value={editSoDoan}
-                                  onChange={e => setEditSoDoan(e.target.value)}
-                                  className="border border-slate-300 rounded-lg px-1.5 py-1 text-xs outline-none bg-white focus:border-[#EE6425]"
-                                >
-                                  <option value="Đã nộp">Đã nộp</option>
-                                  <option value="Chưa nộp">Chưa nộp</option>
-                                </select>
+                              <td className="py-2 px-1.5 text-[11px] text-slate-500 whitespace-nowrap">
+                                {s.chua_ket_nap_doan ? <span className="text-red-600 font-bold">Chưa vào Đoàn</span> : `${s.union_date || "Có"}`}
                               </td>
-                              <td className="p-2">
-                                <select
-                                  value={editDrlStatus}
-                                  onChange={e => setEditDrlStatus(e.target.value)}
-                                  className="border border-slate-300 rounded-lg px-1.5 py-1 text-xs outline-none bg-white focus:border-[#EE6425]"
-                                >
-                                  <option value="Chưa nộp">Chưa nộp</option>
-                                  <option value="Đã nộp">Đã nộp</option>
-                                  <option value="Đã duyệt">Đã duyệt</option>
-                                </select>
-                              </td>
-                              <td className="p-2">
-                                <input
-                                  type="date"
-                                  value={editUnionDate}
-                                  onChange={e => setEditUnionDate(e.target.value)}
-                                  className="border border-slate-300 rounded-lg px-1 py-1 text-xs outline-none bg-white focus:border-[#EE6425]"
-                                />
-                              </td>
-                              <td className="p-2 text-center whitespace-nowrap space-x-2">
+                              <td className="py-2 px-1.5 text-center whitespace-nowrap space-x-2">
                                 <button
                                   type="button"
-                                  disabled={editSaving}
-                                  onClick={() => handleSaveStudentInlineOrModal(s.mssv)}
-                                  className="text-emerald-700 hover:text-emerald-900 font-bold hover:underline cursor-pointer disabled:opacity-50"
+                                  onClick={() => handleStartInlineEdit(s)}
+                                  className="text-[#007A87] hover:text-[#005a63] font-bold hover:underline cursor-pointer"
                                 >
-                                  {editSaving ? "Đang lưu..." : "Lưu"}
+                                  Sửa
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setEditingMssv(null)}
-                                  className="text-slate-500 hover:text-slate-700 font-bold hover:underline cursor-pointer"
+                                  onClick={() => handleDeleteSingleStudent(s.mssv, s.full_name)}
+                                  className="text-red-600 hover:text-red-800 font-bold hover:underline cursor-pointer"
                                 >
-                                  Hủy
+                                  Xóa
                                 </button>
                               </td>
                             </tr>
                           );
-                        }
-
-                        return (
-                          <tr key={s.mssv || idx} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-bold text-[#007A87]">{s.mssv}</td>
-                            <td className="p-2.5 font-medium text-slate-800">{s.full_name}</td>
-                            <td className="p-2.5 text-slate-600">{s.student_class}</td>
-                            <td className="p-2.5">
-                              <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${s.so_doan === "Đã nộp" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
-                                {s.so_doan || "Chưa nộp"}
-                              </span>
-                            </td>
-                            <td className="p-2.5">
-                              <DRLStatusBadge status={drlStatus} size="sm" />
-                            </td>
-                            <td className="p-2.5 text-[11px] text-slate-500">
-                              {s.chua_ket_nap_doan ? <span className="text-red-600 font-bold">Chưa vào Đoàn</span> : `Đoàn: ${s.union_date || "Có"}`}
-                            </td>
-                            <td className="p-2.5 text-center whitespace-nowrap space-x-2">
-                              <button
-                                type="button"
-                                onClick={() => handleStartInlineEdit(s)}
-                                className="text-[#007A87] hover:text-[#005a63] font-bold hover:underline cursor-pointer"
-                              >
-                                Sửa
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSingleStudent(s.mssv, s.full_name)}
-                                className="text-red-600 hover:text-red-800 font-bold hover:underline cursor-pointer"
-                              >
-                                Xóa
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
 
@@ -1680,13 +1893,13 @@ export default function AdminDashboard() {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-lg font-black text-[#004A52]">
-                  {aboutTargetKey === "about_lienchihoi" ? "SOẠN THẢO TRANG LIÊN CHI HỘI KTCK" : "SOẠN THẢO TRANG ĐOÀN KHOA KTCK"}
+                  SOẠN THẢO TRANG {getAboutLabel(aboutTargetKey).toUpperCase()}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">Chọn phần muốn chỉnh sửa nội dung bên dưới.</p>
               </div>
 
-              {/* 2 NÚT CHUYỂN ĐỔI ĐOÀN KHOA / LIÊN CHI HỘI */}
-              <div inert={savingContent} className="flex gap-2 bg-slate-100 p-1 rounded-xl">
+              {/* Chuyển đổi nội dung các đơn vị */}
+              <div inert={savingContent} className="flex flex-wrap gap-2 rounded-xl bg-slate-100 p-1">
                 <button
                   type="button"
                   onClick={() => setAboutTargetKey("about_doankhoa")}
@@ -1704,6 +1917,15 @@ export default function AdminDashboard() {
                   }`}
                 >
                   Liên chi hội KTCK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAboutTargetKey("about_truyenthong_sukien")}
+                  className={`rounded-lg px-4 py-2 text-xs font-bold transition ${
+                    aboutTargetKey === "about_truyenthong_sukien" ? "bg-[#EE6425] text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Ban Truyền thông và Sự kiện
                 </button>
               </div>
             </div>
@@ -1776,7 +1998,7 @@ export default function AdminDashboard() {
                 type="submit"
                 className="bg-[#EE6425] hover:bg-[#d85216] text-white font-bold px-8 py-3 rounded-xl text-xs uppercase shadow transition"
               >
-                {savingContent ? "Đang lưu…" : `Lưu nội dung (${aboutTargetKey === "about_lienchihoi" ? "Liên chi hội KTCK" : "Đoàn khoa KTCK"})`}
+                {savingContent ? "Đang lưu…" : `Lưu nội dung (${getAboutLabel(aboutTargetKey)})`}
               </button>
             </form>
           </div>
@@ -2628,6 +2850,88 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        {/* TAB: HỖ TRỢ SINH VIÊN */}
+        {activeTab === "support" && (
+          <div className="space-y-4">
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-base font-black text-[#004A52]">Câu hỏi hỗ trợ sinh viên</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Xem nội dung và liên hệ sinh viên qua Zalo hoặc email.</p>
+              </div>
+              <select
+                value={supportFilter}
+                onChange={(event) => setSupportFilter(event.target.value as typeof supportFilter)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold outline-none focus:border-[#007A87]"
+              >
+                <option value="all">Tất cả ({supportRequests.length})</option>
+                <option value="new">Mới</option>
+                <option value="processing">Đang xử lý</option>
+                <option value="resolved">Đã xử lý</option>
+              </select>
+            </div>
+
+            {supportRequests.filter((request) => supportFilter === "all" || request.status === supportFilter).length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-sm text-slate-400">Chưa có câu hỏi hỗ trợ phù hợp.</div>
+            ) : (
+              <div className="grid gap-4 xl:grid-cols-2">
+                {supportRequests
+                  .filter((request) => supportFilter === "all" || request.status === supportFilter)
+                  .map((request) => {
+                    const statusStyle = request.status === "new"
+                      ? "bg-orange-100 text-orange-700"
+                      : request.status === "processing"
+                        ? "bg-blue-100 text-blue-700"
+                        : "bg-emerald-100 text-emerald-700";
+                    const statusLabel = request.status === "new" ? "Mới" : request.status === "processing" ? "Đang xử lý" : "Đã xử lý";
+                    return (
+                      <article key={request.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-black uppercase tracking-wide text-[#007A87]">{request.category}</div>
+                            <h3 className="mt-1 text-sm font-black text-slate-800">{request.subject}</h3>
+                          </div>
+                          <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${statusStyle}`}>{statusLabel}</span>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                          <strong className="text-slate-800">{request.full_name}</strong>
+                          {request.mssv && <span>MSSV: {request.mssv}</span>}
+                          {request.student_class && <span>Lớp: {request.student_class}</span>}
+                          <span>{new Date(request.created_at).toLocaleString("vi-VN")}</span>
+                        </div>
+                        <p className="mt-4 whitespace-pre-wrap rounded-xl bg-slate-50 p-3 text-sm leading-6 text-slate-700">{request.message}</p>
+
+                        <div className="mt-4 flex flex-wrap items-center gap-2">
+                          {request.zalo_phone && (
+                            <button onClick={() => openSupportReply(request, "zalo")} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-blue-700">
+                              Phản hồi Zalo
+                            </button>
+                          )}
+                          {request.email && (
+                            <button onClick={() => openSupportReply(request, "email")} className="rounded-lg bg-[#007A87] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#005f68]">
+                              Gửi email
+                            </button>
+                          )}
+                          <select
+                            aria-label="Trạng thái xử lý"
+                            value={request.status}
+                            onChange={(event) => updateSupportStatus(request.id, event.target.value as SupportRequest["status"])}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-600"
+                          >
+                            <option value="new">Mới</option>
+                            <option value="processing">Đang xử lý</option>
+                            <option value="resolved">Đã xử lý</option>
+                          </select>
+                          <button onClick={() => deleteSupportRequest(request.id)} className="ml-auto rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-600 transition hover:bg-red-100">Xóa</button>
+                        </div>
+                      </article>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* TAB: QUẢN LÝ BANNER TRANG CHỦ */}
         {activeTab === "banners" && (
           <div className="space-y-6">
@@ -2820,6 +3124,9 @@ export default function AdminDashboard() {
             </div>
           </div>
         )}
+
+        </section>
+        </div>
 
       </div>
 

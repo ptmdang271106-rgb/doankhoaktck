@@ -204,6 +204,13 @@ export default function Navbar() {
                 >
                   Liên chi hội KTCK
                 </Link>
+                <Link
+                  href="/gioi-thieu?tab=truyenthong-sukien"
+                  onClick={() => setIsIntroOpen(false)}
+                  className="block border-t border-slate-50 px-4 py-2.5 transition hover:bg-orange-50 hover:text-[#EE6425]"
+                >
+                  Ban Truyền thông và Sự kiện
+                </Link>
               </div>
             </div>
 
@@ -231,6 +238,13 @@ export default function Navbar() {
                   className="block px-4 py-3 hover:bg-orange-50 hover:text-[#EE6425] transition text-blue-700 font-bold"
                 >
                   Tra cứu thông tin sinh viên
+                </Link>
+                <Link
+                  href="/ho-tro-sinh-vien"
+                  onClick={() => setIsBranchOpen(false)}
+                  className="block border-t border-slate-50 px-4 py-3 font-bold text-[#007A87] transition hover:bg-orange-50 hover:text-[#EE6425]"
+                >
+                  Hỗ trợ sinh viên
                 </Link>
               </div>
             </div>
@@ -282,9 +296,9 @@ export default function Navbar() {
 
           {/* 3. MENU PHẢI (DESKTOP): HỖ TRỢ SINH VIÊN | VĂN PHÒNG ĐIỆN TỬ | USER AVATAR */}
           <div className="col-span-4 hidden lg:flex items-center justify-end space-x-3.5 whitespace-nowrap">
-            <a href="#" className="hover:text-[#007A87] transition-colors flex items-center gap-1 text-xs font-semibold text-slate-600">
+            <Link href="/ho-tro-sinh-vien" className="hover:text-[#007A87] transition-colors flex items-center gap-1 text-xs font-semibold text-slate-600">
               Hỗ trợ sinh viên
-            </a>
+            </Link>
             
             <a href="#" className="hover:text-[#007A87] transition-colors flex items-center gap-1 text-xs font-semibold text-slate-600">
               Văn phòng điện tử
@@ -432,8 +446,10 @@ export default function Navbar() {
               ["/diem-danh", "Điểm danh"],
               ["/tra-cuu", "Cổng ĐRL"],
               ["/tra-cuu-thong-tin", "Tra cứu sinh viên"],
+              ["/ho-tro-sinh-vien", "Hỗ trợ sinh viên"],
               ["/dang-ky", "Hoạt động – sự kiện"],
               ["/gioi-thieu", "Giới thiệu"],
+              ["/gioi-thieu?tab=truyenthong-sukien", "Ban Truyền thông và Sự kiện"],
               ["/chuyen-muc/xem-gi-hom-nay", "Xem gì hôm nay"],
               ["/chuyen-muc/ban-tin-hoc-thuat", "Bản tin học thuật"],
               ["/chuyen-muc/guong-sang-fme", "Gương sáng FME"],
