@@ -10,6 +10,7 @@ export function proofUrls(value?: unknown) {
 export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (url: string) => void | Promise<void> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<{ url: string; label: string } | null>(null);
+  const [selectedImageUrl, setSelectedImageUrl] = useState("");
   const [failed, setFailed] = useState(false);
   const [removingUrl, setRemovingUrl] = useState("");
   const urls = proofUrls(value || "").filter(url => /^https?:\/\//i.test(url));
@@ -57,6 +58,7 @@ export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (ur
               className="h-16 w-16 cursor-zoom-in overflow-hidden rounded-lg border border-slate-300 bg-slate-100 focus-visible:outline-2 focus-visible:outline-teal-700"
               onClick={() => {
                 setSelected({ url, label });
+                setSelectedImageUrl(url);
                 setFailed(false);
                 dialog.current?.showModal();
               }}>

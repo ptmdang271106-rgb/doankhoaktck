@@ -8,6 +8,11 @@ function isImageFile(file: File) {
   return file.type.toLowerCase().startsWith("image/") || IMAGE_EXTENSION.test(file.name);
 }
 
+function improveThumbnailUrl(url: string) {
+  // Google thumbnail nhỏ bị mờ ở ảnh bìa lớn; yêu cầu bản xem trước tối đa 4096px.
+  return url.replace(/=w\d+(?:-h\d+)?(?:[&#].*)?$/i, "=w4096");
+}
+
 function resolveStorageGroup(file: File, requestedGroup: MediaStorageGroup): MediaStorageGroup {
   if (requestedGroup === "minhchung") return "minhchung";
   if (requestedGroup === "file") return "file";
@@ -66,7 +71,9 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
     body,
   });
   const result = await response.json().catch(() => null);
-  const thumbnailUrl = typeof result?.thumbnailUrl === "string" ? result.thumbnailUrl.trim() : "";
+  const thumbnailUrl = typeof result?.thumbnailUrl === "string"
+    ? improveThumbnailUrl(result.thumbnailUrl.trim())
+    : "";
   const streamUrl = typeof result?.streamUrl === "string" ? result.streamUrl.trim() : "";
   const responseUrl = typeof result?.url === "string" ? result.url.trim() : "";
   const displayUrl = isImageFile(preparedFile) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);

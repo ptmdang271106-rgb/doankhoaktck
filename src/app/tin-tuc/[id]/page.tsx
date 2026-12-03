@@ -9,7 +9,9 @@ import Footer from "@/components/Footer";
 
 function preferredImageUrl(url: string) {
   if (!url) return "";
-  return url.replace(/\/api\/v1\/(minhchung|avatar|file|web)\/stream\//i, "/api/v1/$1/thumbnail/");
+  return url
+    .replace(/\/api\/v1\/(minhchung|avatar|file|web)\/stream\//i, "/api/v1/$1/thumbnail/")
+    .replace(/=w\d+(?:-h\d+)?(?:[&#].*)?$/i, "=w2048");
 }
 
 export default function ChiTietTinTucPage() {
