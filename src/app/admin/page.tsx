@@ -94,9 +94,9 @@ type SupportRequest = {
 };
 
 const getAboutLabel = (key: string) => {
-  if (key === "about_lienchihoi") return "Liên chi hội KTCK";
+  if (key === "about_lienchihoi") return "Liên chi Hội Sinh viên khoa Kỹ thuật Cơ khí";
   if (key === "about_truyenthong_sukien") return "Ban Truyền thông và Sự kiện";
-  return "Đoàn khoa KTCK";
+  return "Đoàn khoa Kỹ thuật Cơ khí";
 };
 
 const formatStudentDateForExport = (value: unknown) => {
@@ -255,7 +255,7 @@ export default function AdminDashboard() {
   const [eventCategoryCode, setEventCategoryCode] = useState("III.8");
   const [eventPoints, setEventPoints] = useState<number>(4);
   const [eventTime, setEventTime] = useState("");
-  const [eventLocation, setEventLocation] = useState("Hội trường A - Trường ĐH Kỹ thuật - Công nghệ Cần Thơ");
+  const [eventLocation, setEventLocation] = useState("Hội trường A - Trường Đại học Kỹ thuật - Công nghệ Cần Thơ");
   const [eventDeadline, setEventDeadline] = useState("");
   const [eventCoverImage, setEventCoverImage] = useState("");
   const [eventDesc, setEventDesc] = useState("");
@@ -1438,7 +1438,7 @@ export default function AdminDashboard() {
             </Link>
             <div className="hidden sm:block border-l border-slate-200 pl-3 min-w-0">
               <h1 className="text-base font-extrabold text-[#004A52] tracking-tight truncate">
-                Quản trị hệ thống
+                QUẢN TRỊ HỆ THỐNG
               </h1>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
                 <span className="font-semibold text-slate-700">
