@@ -128,14 +128,13 @@ export default function Footer() {
           {/* CỘT 2: THÔNG TIN TỔ CHỨC */}
           <div className="md:col-span-5 space-y-2 text-center md:text-left">
             <h3 className="font-bold text-[#004A52] text-xs sm:text-[13px] uppercase leading-snug tracking-wide">
-              ĐOÀN THANH NIÊN - LIÊN CHI HỘI SINH VIÊN KHOA KỸ THUẬT CƠ KHÍ - TRƯỜNG
-              ĐẠI HỌC KỸ THUẬT - CÔNG NGHỆ CẦN THƠ
+              ĐOÀN THANH NIÊN - LIÊN CHI HỘI SINH VIÊN KHOA KỸ THUẬT CƠ KHÍ 
+              TRƯỜNG ĐẠI HỌC KỸ THUẬT - CÔNG NGHỆ CẦN THƠ
             </h3>
             <div className="text-[11px] sm:text-xs text-slate-500 space-y-1">
               <p className="flex items-center justify-center md:justify-start gap-1.5">
                 <span>
-                  📍 Địa chỉ: 256 Nguyễn Văn Cừ, Phường An Hòa, Quận Ninh Kiều,
-                  TP. Cần Thơ
+                  📍 Địa chỉ: 256 Nguyễn Văn Cừ, Phường Cái Khế, TP. Cần Thơ
                 </span>
               </p>
               <p className="flex items-center justify-center md:justify-start gap-1.5">
