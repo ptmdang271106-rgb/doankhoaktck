@@ -17,6 +17,11 @@ function calculateDistanceInMeters(lat1: number, lon1: number, lat2: number, lon
   return Math.round(R * c);
 }
 
+function formatEventDateTime(value: unknown) {
+  const date = new Date(String(value || ""));
+  return Number.isNaN(date.getTime()) ? String(value || "") : date.toLocaleString("vi-VN");
+}
+
 export default function DiemDanhPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -26,6 +31,7 @@ export default function DiemDanhPage() {
   const [gpsStatusText, setGpsStatusText] = useState("Đang dò tìm tọa độ GPS...");
   const [successInfo, setSuccessInfo] = useState<any>(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [checkingIn, setCheckingIn] = useState(false);
 
   useEffect(() => {
     const userStr = localStorage.getItem("ctut_current_user");
@@ -54,15 +60,17 @@ export default function DiemDanhPage() {
 
     const checkCode = qrCodeInput.trim();
     if (!checkCode) return setErrorMsg("Vui lòng nhập hoặc quét mã QR sự kiện!");
+    setCheckingIn(true);
 
     // 1. Kiểm tra sự kiện trên Supabase
-    const { data: matchedEvents } = await supabase
+    const { data: matchedEvent, error: eventError } = await supabase
       .from("events")
       .select("*")
-      .or(`id.eq.${checkCode},title.ilike.%${checkCode}%`);
+      .eq("id", checkCode)
+      .maybeSingle();
 
-    const matchedEvent = matchedEvents?.[0];
-    if (!matchedEvent) {
+    if (eventError || !matchedEvent) {
+      setCheckingIn(false);
       return setErrorMsg("Mã QR không hợp lệ hoặc sự kiện chưa được mở trên hệ thống!");
     }
 
@@ -71,7 +79,20 @@ export default function DiemDanhPage() {
       ? String(matchedEvent.category).slice(branchCategoryPrefix.length).trim()
       : "";
     if (branchTargetClass && branchTargetClass !== String(currentUser.studentClass || "").trim()) {
+      setCheckingIn(false);
       return setErrorMsg(`Sự kiện điểm danh này chỉ dành cho lớp ${branchTargetClass}.`);
+    }
+
+    const now = Date.now();
+    const startsAt = new Date(String(matchedEvent.time || "")).getTime();
+    const endsAt = new Date(String(matchedEvent.deadline || "")).getTime();
+    if (Number.isFinite(startsAt) && now < startsAt) {
+      setCheckingIn(false);
+      return setErrorMsg(`Buổi điểm danh chưa bắt đầu. Thời gian mở: ${formatEventDateTime(matchedEvent.time)}.`);
+    }
+    if (Number.isFinite(endsAt) && now > endsAt) {
+      setCheckingIn(false);
+      return setErrorMsg(`Buổi điểm danh đã kết thúc lúc ${formatEventDateTime(matchedEvent.deadline)}.`);
     }
 
     // 2. Kiểm tra danh sách đăng ký trên Supabase
@@ -83,6 +104,7 @@ export default function DiemDanhPage() {
         .eq("event_title", matchedEvent.title);
 
       if (!regList || regList.length === 0) {
+        setCheckingIn(false);
         return setErrorMsg(`Bạn chưa đăng ký tham gia sự kiện "${matchedEvent.title}"!`);
       }
     }
@@ -93,6 +115,7 @@ export default function DiemDanhPage() {
       if (currentLat !== null && currentLng !== null) {
         const dist = calculateDistanceInMeters(currentLat, currentLng, matchedEvent.lat, matchedEvent.lng);
         if (dist > radiusLimit) {
+          setCheckingIn(false);
           return setErrorMsg(`Điểm danh thất bại! Bạn đang cách sự kiện ~${dist}m (Vượt quá bán kính ${radiusLimit}m).`);
         }
       }
@@ -106,6 +129,7 @@ export default function DiemDanhPage() {
     const { data: existingProof } = await existingQuery;
 
     if (existingProof && existingProof.length > 0) {
+      setCheckingIn(false);
       return setErrorMsg(`Bạn đã được điểm danh sự kiện "${matchedEvent.title}" trước đó rồi!`);
     }
 
@@ -122,6 +146,7 @@ export default function DiemDanhPage() {
 
     const { error } = await supabase.from("proofs").insert([newProof]);
     if (error) {
+      setCheckingIn(false);
       return setErrorMsg("Lỗi khi lưu điểm danh: " + error.message);
     }
 
@@ -132,6 +157,7 @@ export default function DiemDanhPage() {
       location: matchedEvent.location,
     });
     setQrCodeInput("");
+    setCheckingIn(false);
   };
 
   return (
@@ -188,19 +214,22 @@ export default function DiemDanhPage() {
             </label>
             <input
               type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
               required
               value={qrCodeInput}
-              onChange={(e) => setQrCodeInput(e.target.value)}
-              placeholder="VD: ev-1740000000000..."
-              className="w-full border border-slate-300 rounded-xl px-4 py-3 text-xs font-mono outline-none focus:border-[#007A87]"
+              onChange={(e) => setQrCodeInput(e.target.value.trimStart())}
+              placeholder="Nhập mã gồm 6 chữ số"
+              className="w-full border border-slate-300 rounded-xl px-4 py-3 text-center text-lg font-black tracking-[0.35em] font-mono outline-none focus:border-[#007A87]"
             />
           </div>
 
           <button
             type="submit"
-            className="w-full bg-[#007A87] hover:bg-[#00606B] text-white font-extrabold py-3.5 rounded-2xl transition shadow-md uppercase text-xs tracking-wider"
+            disabled={checkingIn}
+            className="w-full bg-[#007A87] hover:bg-[#00606B] text-white font-extrabold py-3.5 rounded-2xl transition shadow-md uppercase text-xs tracking-wider disabled:cursor-wait disabled:opacity-60"
           >
-            XÁC NHẬN ĐIỂM DANH GPS
+            {checkingIn ? "ĐANG XÁC NHẬN..." : "XÁC NHẬN ĐIỂM DANH GPS"}
           </button>
         </form>
 

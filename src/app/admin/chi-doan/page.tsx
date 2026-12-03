@@ -10,6 +10,31 @@ import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { getEventQr } from "@/app/image-upload";
 
+function formatAttendanceDateTime(value: unknown) {
+  const date = new Date(String(value || ""));
+  return Number.isNaN(date.getTime()) ? String(value || "—") : date.toLocaleString("vi-VN");
+}
+
+function getAttendanceWindowStatus(event: any, now = Date.now()) {
+  if (!event) return { label: "Chưa chọn", className: "bg-slate-100 text-slate-600" };
+  const startsAt = new Date(String(event.time || "")).getTime();
+  const endsAt = new Date(String(event.deadline || "")).getTime();
+  if (Number.isFinite(startsAt) && now < startsAt) return { label: "Chưa mở", className: "bg-amber-100 text-amber-700" };
+  if (Number.isFinite(endsAt) && now > endsAt) return { label: "Đã kết thúc", className: "bg-slate-200 text-slate-600" };
+  return { label: "Đang mở", className: "bg-emerald-100 text-emerald-700" };
+}
+
+async function createUniqueAttendanceCode() {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const random = crypto.getRandomValues(new Uint32Array(1))[0];
+    const code = String(100000 + (random % 900000));
+    const { data, error } = await supabase.from("events").select("id").eq("id", code).maybeSingle();
+    if (error) throw error;
+    if (!data) return code;
+  }
+  throw new Error("Không tạo được mã điểm danh duy nhất. Vui lòng thử lại.");
+}
+
 export default function ChiDoanDashboard() {
   const router = useRouter();
   const [activeSection, setActiveSection] = useState<"attendance" | "review">("attendance");
@@ -33,10 +58,13 @@ export default function ChiDoanDashboard() {
   const [attendanceLoading, setAttendanceLoading] = useState(false);
   const [creatingAttendanceEvent, setCreatingAttendanceEvent] = useState(false);
   const [attendanceTitle, setAttendanceTitle] = useState("");
-  const [attendanceTime, setAttendanceTime] = useState("");
+  const [attendanceStartTime, setAttendanceStartTime] = useState("");
+  const [attendanceEndTime, setAttendanceEndTime] = useState("");
   const [attendanceLocation, setAttendanceLocation] = useState("Phòng học của Chi đoàn");
   const [attendancePoints, setAttendancePoints] = useState(0);
   const [attendanceQr, setAttendanceQr] = useState<any>(null);
+  const [attendanceRealtimeStatus, setAttendanceRealtimeStatus] = useState("CONNECTING");
+  const [attendanceNow, setAttendanceNow] = useState(Date.now());
 
   const loadClassData = async (officer: any) => {
     setLoading(true);
@@ -126,6 +154,42 @@ export default function ChiDoanDashboard() {
     loadClassData(user);
   }, [router]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setAttendanceNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const eventId = String(selectedAttendanceEvent?.id || "");
+    if (!eventId) {
+      setAttendanceRealtimeStatus("CLOSED");
+      return;
+    }
+
+    const expectedSource = `Điểm danh Chi đoàn:${eventId}`;
+    setAttendanceRealtimeStatus("CONNECTING");
+    const channel = supabase
+      .channel(`branch-attendance-${eventId}-${Date.now()}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "proofs" },
+        (payload) => {
+          const proof = payload.new as any;
+          if (String(proof?.source || "") !== expectedSource) return;
+          setAttendanceProofs((current) => {
+            const mssv = String(proof.mssv || "").toUpperCase();
+            if (current.some((item) => String(item.mssv || "").toUpperCase() === mssv)) return current;
+            return [...current, proof];
+          });
+        },
+      )
+      .subscribe((status) => setAttendanceRealtimeStatus(status));
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [selectedAttendanceEvent?.id]);
+
   const loadAttendanceForEvent = async (event: any) => {
     setSelectedAttendanceEvent(event);
     setAttendanceLoading(true);
@@ -143,35 +207,50 @@ export default function ChiDoanDashboard() {
     event.preventDefault();
     const assignedClass = String(currentOfficer?.studentClass || "").trim();
     if (!assignedClass) return alert("Tài khoản cán bộ chưa được phân công lớp quản lý.");
-    if (!attendanceTitle.trim() || !attendanceTime.trim()) return alert("Vui lòng nhập tên và thời gian điểm danh.");
+    if (!attendanceTitle.trim() || !attendanceStartTime.trim() || !attendanceEndTime.trim()) {
+      return alert("Vui lòng nhập tên, thời gian bắt đầu và thời gian kết thúc điểm danh.");
+    }
+    const startsAt = new Date(attendanceStartTime).getTime();
+    const endsAt = new Date(attendanceEndTime).getTime();
+    if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) {
+      return alert("Thời gian kết thúc phải sau thời gian bắt đầu.");
+    }
 
     setCreatingAttendanceEvent(true);
-    const newEvent = {
-      id: `branch-${Date.now()}`,
-      title: attendanceTitle.trim(),
-      category: `Điểm danh Chi đoàn:${assignedClass}`,
-      category_code: "III.2",
-      category_label: "III.2 Sinh hoạt Chi đoàn / Chi hội",
-      points: Number(attendancePoints) || 0,
-      time: attendanceTime.trim(),
-      location: attendanceLocation.trim() || "Phòng học của Chi đoàn",
-      deadline: attendanceTime.trim(),
-      description: `Điểm danh riêng cho Chi đoàn ${assignedClass}`,
-      lat: 10.0469,
-      lng: 105.7681,
-      gps_radius: "none",
-    };
-    const { error } = await supabase.from("events").insert([newEvent]);
+    let newEvent: any;
+    try {
+      const attendanceCode = await createUniqueAttendanceCode();
+      newEvent = {
+        id: attendanceCode,
+        title: attendanceTitle.trim(),
+        category: `Điểm danh Chi đoàn:${assignedClass}`,
+        category_code: "III.2",
+        category_label: "III.2 Sinh hoạt Chi đoàn / Chi hội",
+        points: Number(attendancePoints) || 0,
+        time: attendanceStartTime.trim(),
+        location: attendanceLocation.trim() || "Phòng học của Chi đoàn",
+        deadline: attendanceEndTime.trim(),
+        description: `Điểm danh riêng cho Chi đoàn ${assignedClass}. Mã điểm danh: ${attendanceCode}`,
+        lat: 10.0469,
+        lng: 105.7681,
+        gps_radius: "none",
+      };
+      const { error } = await supabase.from("events").insert([newEvent]);
+      if (error) throw error;
+    } catch (error) {
+      setCreatingAttendanceEvent(false);
+      return alert("Không tạo được buổi điểm danh: " + (error instanceof Error ? error.message : "Lỗi không xác định"));
+    }
     setCreatingAttendanceEvent(false);
-    if (error) return alert("Không tạo được buổi điểm danh: " + error.message);
 
     const updatedEvents = [newEvent, ...branchEvents];
     setBranchEvents(updatedEvents);
     setAttendanceTitle("");
-    setAttendanceTime("");
+    setAttendanceStartTime("");
+    setAttendanceEndTime("");
     setAttendanceProofs([]);
     setSelectedAttendanceEvent(newEvent);
-    alert(`Đã tạo điểm danh riêng cho lớp ${assignedClass}.`);
+    alert(`Đã tạo điểm danh cho lớp ${assignedClass}. Mã điểm danh: ${newEvent.id}`);
   };
 
   const showAttendanceQr = async (event: any) => {
@@ -193,6 +272,11 @@ export default function ChiDoanDashboard() {
   });
   const attendedCount = attendanceRows.filter((row) => row.attended).length;
   const absentCount = attendanceRows.length - attendedCount;
+  const attendanceWindowStatus = getAttendanceWindowStatus(selectedAttendanceEvent, attendanceNow);
+  const recentAttendanceRows = attendanceRows
+    .filter((row) => row.attended)
+    .sort((left, right) => new Date(right.checkedAt).getTime() - new Date(left.checkedAt).getTime())
+    .slice(0, 8);
 
   const exportAttendance = async (mode: "attended" | "absent" | "all") => {
     if (!selectedAttendanceEvent) return alert("Vui lòng chọn một buổi điểm danh.");
@@ -202,7 +286,8 @@ export default function ChiDoanDashboard() {
     const values = [
       [title],
       [`Sự kiện: ${selectedAttendanceEvent.title}`],
-      [`Lớp: ${currentOfficer?.studentClass || ""}`, `Tổng: ${selectedRows.length}`],
+      [`Mã điểm danh: ${selectedAttendanceEvent.id}`, `Lớp: ${currentOfficer?.studentClass || ""}`, `Tổng: ${selectedRows.length}`],
+      [`Bắt đầu: ${formatAttendanceDateTime(selectedAttendanceEvent.time)}`, `Kết thúc: ${formatAttendanceDateTime(selectedAttendanceEvent.deadline)}`],
       ["STT", "MSSV", "Họ và tên", "Lớp", "Trạng thái", "Thời gian điểm danh"],
       ...selectedRows.map((row, index) => [
         index + 1,
@@ -215,7 +300,7 @@ export default function ChiDoanDashboard() {
     ];
     const sheet = XLSX.utils.aoa_to_sheet(values);
     sheet["!cols"] = [{ wch: 6 }, { wch: 18 }, { wch: 32 }, { wch: 28 }, { wch: 18 }, { wch: 24 }];
-    sheet["!autofilter"] = { ref: `A4:F${Math.max(4, values.length)}` };
+    sheet["!autofilter"] = { ref: `A5:F${Math.max(5, values.length)}` };
     sheet["!merges"] = [XLSX.utils.decode_range("A1:F1"), XLSX.utils.decode_range("A2:F2")];
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, "Điểm danh");
@@ -435,17 +520,23 @@ export default function ChiDoanDashboard() {
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-bold text-slate-700">Thời gian *</label>
-                  <input required type="datetime-local" value={attendanceTime} onChange={(event) => setAttendanceTime(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs outline-none focus:border-[#EE6425]" />
+                  <label className="mb-1 block text-xs font-bold text-slate-700">Bắt đầu điểm danh *</label>
+                  <input required type="datetime-local" value={attendanceStartTime} onChange={(event) => setAttendanceStartTime(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs outline-none focus:border-[#EE6425]" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-bold text-slate-700">Điểm ĐRL cộng</label>
-                  <input type="number" min="0" max="10" value={attendancePoints} onChange={(event) => setAttendancePoints(Number(event.target.value))} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-[#EE6425] outline-none focus:border-[#EE6425]" />
+                  <label className="mb-1 block text-xs font-bold text-slate-700">Kết thúc điểm danh *</label>
+                  <input required type="datetime-local" min={attendanceStartTime || undefined} value={attendanceEndTime} onChange={(event) => setAttendanceEndTime(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs outline-none focus:border-[#EE6425]" />
                 </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">Địa điểm</label>
-                <input value={attendanceLocation} onChange={(event) => setAttendanceLocation(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs outline-none focus:border-[#EE6425]" />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_7rem]">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">Địa điểm</label>
+                  <input value={attendanceLocation} onChange={(event) => setAttendanceLocation(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs outline-none focus:border-[#EE6425]" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">Điểm ĐRL</label>
+                  <input type="number" min="0" max="10" value={attendancePoints} onChange={(event) => setAttendancePoints(Number(event.target.value))} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-[#EE6425] outline-none focus:border-[#EE6425]" />
+                </div>
               </div>
               <button disabled={creatingAttendanceEvent} className="w-full rounded-xl bg-[#EE6425] py-2.5 text-xs font-black text-white shadow transition hover:bg-[#d85216] disabled:opacity-50">
                 {creatingAttendanceEvent ? "Đang tạo..." : "Tạo điểm danh cho Chi đoàn"}
@@ -465,7 +556,7 @@ export default function ChiDoanDashboard() {
                     className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold outline-none focus:border-[#007A87]"
                   >
                     {!branchEvents.length && <option value="">Chưa có buổi điểm danh</option>}
-                    {branchEvents.map((event) => <option key={event.id} value={event.id}>{event.title} — {event.time}</option>)}
+                    {branchEvents.map((event) => <option key={event.id} value={event.id}>{event.title} — Mã {event.id} — {formatAttendanceDateTime(event.time)}</option>)}
                   </select>
                   {selectedAttendanceEvent && (
                     <>
@@ -474,6 +565,17 @@ export default function ChiDoanDashboard() {
                     </>
                   )}
                 </div>
+                {selectedAttendanceEvent && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-bold text-slate-600">Mã: <strong className="font-mono text-[#007A87]">{selectedAttendanceEvent.id}</strong></span>
+                    <span className={`rounded-lg px-2.5 py-1 font-black ${attendanceWindowStatus.className}`}>{attendanceWindowStatus.label}</span>
+                    <span className="text-slate-500">{formatAttendanceDateTime(selectedAttendanceEvent.time)} → {formatAttendanceDateTime(selectedAttendanceEvent.deadline)}</span>
+                    <span className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-bold ${attendanceRealtimeStatus === "SUBSCRIBED" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                      <span className={`h-2 w-2 rounded-full ${attendanceRealtimeStatus === "SUBSCRIBED" ? "animate-pulse bg-emerald-500" : "bg-amber-500"}`} />
+                      {attendanceRealtimeStatus === "SUBSCRIBED" ? "Realtime đang kết nối" : "Đang kết nối realtime"}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-2">
@@ -772,17 +874,55 @@ export default function ChiDoanDashboard() {
 
       {attendanceQr && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) setAttendanceQr(null); }}>
-          <div className="w-full max-w-md rounded-3xl border-4 border-[#EE6425] bg-white p-6 text-center shadow-2xl">
+          <div className="w-full max-w-4xl rounded-3xl border-4 border-[#EE6425] bg-white p-5 shadow-2xl sm:p-6">
             <div className="flex items-center justify-between gap-3">
-              <span className="rounded-full bg-orange-100 px-3 py-1 text-[10px] font-black uppercase text-[#EE6425]">Điểm danh Chi đoàn</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-orange-100 px-3 py-1 text-[10px] font-black uppercase text-[#EE6425]">Điểm danh Chi đoàn</span>
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-black ${attendanceRealtimeStatus === "SUBSCRIBED" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
+                  <span className={`h-2 w-2 rounded-full ${attendanceRealtimeStatus === "SUBSCRIBED" ? "animate-pulse bg-emerald-500" : "bg-amber-500"}`} />
+                  LIVE
+                </span>
+              </div>
               <button type="button" onClick={() => setAttendanceQr(null)} className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-lg font-bold text-slate-500 hover:bg-slate-200">×</button>
             </div>
-            <h2 className="mt-4 text-lg font-black text-[#004A52]">{attendanceQr.title}</h2>
-            <p className="mt-1 text-xs font-semibold text-slate-500">Lớp {currentOfficer.studentClass}</p>
-            <div className="mx-auto my-5 inline-block rounded-2xl bg-slate-50 p-4">
-              <img src={attendanceQr.qrUrl} alt={`QR ${attendanceQr.title}`} className="h-60 w-60 rounded-xl object-contain" />
+            <div className="mt-4 grid gap-5 md:grid-cols-[19rem_1fr]">
+              <div className="text-center">
+                <h2 className="text-lg font-black text-[#004A52]">{attendanceQr.title}</h2>
+                <p className="mt-1 text-xs font-semibold text-slate-500">Lớp {currentOfficer.studentClass}</p>
+                <div className="mx-auto my-4 inline-block rounded-2xl bg-slate-50 p-3">
+                  <img src={attendanceQr.qrUrl} alt={`QR ${attendanceQr.title}`} className="h-56 w-56 rounded-xl object-contain" />
+                </div>
+                <p className="text-xs font-bold text-[#007A87]">Mã điểm danh</p>
+                <code className="mt-1 block text-3xl font-black tracking-[0.25em] text-[#EE6425]">{attendanceQr.id}</code>
+                <p className="mt-3 text-[11px] leading-5 text-slate-500">
+                  {formatAttendanceDateTime(attendanceQr.time)}<br />đến {formatAttendanceDateTime(attendanceQr.deadline)}
+                </p>
+              </div>
+
+              <div className="min-w-0 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <p className="text-[10px] font-black uppercase tracking-wider text-emerald-600">Danh sách trực tiếp</p>
+                    <h3 className="mt-1 text-base font-black text-[#004A52]">Đã điểm danh: {attendedCount}/{attendanceRows.length}</h3>
+                  </div>
+                  <span className={`rounded-lg px-2.5 py-1 text-[10px] font-black ${attendanceWindowStatus.className}`}>{attendanceWindowStatus.label}</span>
+                </div>
+                <div className="mt-3 max-h-[19rem] space-y-2 overflow-y-auto pr-1">
+                  {!recentAttendanceRows.length ? (
+                    <div className="py-12 text-center text-xs text-slate-400">Chưa có sinh viên điểm danh.</div>
+                  ) : recentAttendanceRows.map((row, index) => (
+                    <div key={row.mssv} className="flex items-center gap-3 rounded-xl border border-emerald-100 bg-white p-3 shadow-sm">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-black text-emerald-700">{index + 1}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-black text-slate-700">{row.fullName}</p>
+                        <p className="mt-0.5 font-mono text-[10px] text-[#007A87]">{row.mssv}</p>
+                      </div>
+                      <time className="shrink-0 text-[10px] font-semibold text-slate-400">{new Date(row.checkedAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-            <p className="text-xs font-bold text-[#007A87]">Mã điểm danh: <code className="text-[#EE6425]">{attendanceQr.id}</code></p>
           </div>
         </div>
       )}
