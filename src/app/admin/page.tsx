@@ -101,6 +101,29 @@ const getAboutLabel = (key: string) => {
   return "Đoàn khoa KTCK";
 };
 
+const formatStudentDateForExport = (value: unknown) => {
+  const text = String(value || "").trim();
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match?.[1] || "";
+};
+
+const getDrlClassification = (score: unknown) => {
+  const value = Number(score);
+  if (!Number.isFinite(value)) return "";
+  if (value >= 90) return "Xuất sắc";
+  if (value >= 80) return "Tốt";
+  if (value >= 65) return "Khá";
+  if (value >= 50) return "Trung bình";
+  if (value >= 35) return "Yếu";
+  return "Kém";
+};
+
+const safeExportName = (value: string) => value
+  .normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-zA-Z0-9_-]+/g, "-")
+  .replace(/^-+|-+$/g, "") || "tat-ca";
+
 
 export default function AdminDashboard() {
   const router = useRouter();
@@ -372,7 +395,7 @@ export default function AdminDashboard() {
       setMediaStorage(mediaSetting.value);
     }
 
-    const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score");
+    const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score,scores_detail");
     if (subData) {
       const map: Record<string, any> = {};
       subData.forEach((sub: any) => {
@@ -818,11 +841,13 @@ export default function AdminDashboard() {
         const hasBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(cols[3] || "");
         const birth_date = hasBirthDate ? cols[3] : undefined;
         const offset = hasBirthDate ? 1 : 0;
-        const birth_place = cols[3 + offset] || "Cần Thơ";
-        const union_date = cols[4 + offset] || "2020-03-26";
-        const party_date = cols[5 + offset] || "";
-        const so_doan = cols[6 + offset] || "Đã nộp";
-        const chua_ket_nap_doan = cols[7 + offset] ? cols[7 + offset].toLowerCase() === "true" : false;
+        const fixedColumns = cols.length >= 9;
+        const birth_place = cols[fixedColumns ? 4 : 3 + offset] || "Cần Thơ";
+        const union_date = cols[fixedColumns ? 5 : 4 + offset] || "2020-03-26";
+        const party_date = cols[fixedColumns ? 6 : 5 + offset] || "";
+        const so_doan = cols[fixedColumns ? 7 : 6 + offset] || "Đã nộp";
+        const rawUnionStatus = cols[fixedColumns ? 8 : 7 + offset] || "";
+        const chua_ket_nap_doan = rawUnionStatus.toLowerCase() === "true";
         
         const password = mssv.slice(-3);
         const email = generateCtuetEmail(full_name, mssv);
@@ -957,6 +982,7 @@ export default function AdminDashboard() {
           const hasBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(cols[3] || "");
           const birth_date = hasBirthDate ? cols[3] : undefined;
           const offset = hasBirthDate ? 1 : 0;
+          const fixedColumns = cols.length >= 9;
           imported.push({
             mssv,
             full_name,
@@ -964,11 +990,11 @@ export default function AdminDashboard() {
             student_class: enrollmentClass,
             password,
             ...(birth_date ? { birth_date } : {}),
-            birth_place: cols[3 + offset] || "Cần Thơ",
-            union_date: cols[4 + offset] || "2020-03-26",
-            party_date: cols[5 + offset] || "",
-            so_doan: cols[6 + offset] || "Đã nộp",
-            chua_ket_nap_doan: cols[7 + offset] ? cols[7 + offset].toLowerCase() === "true" : false,
+            birth_place: cols[fixedColumns ? 4 : 3 + offset] || "Cần Thơ",
+            union_date: cols[fixedColumns ? 5 : 4 + offset] || "2020-03-26",
+            party_date: cols[fixedColumns ? 6 : 5 + offset] || "",
+            so_doan: cols[fixedColumns ? 7 : 6 + offset] || "Đã nộp",
+            chua_ket_nap_doan: String(cols[fixedColumns ? 8 : 7 + offset] || "").toLowerCase() === "true",
           });
         });
 
@@ -1028,6 +1054,102 @@ export default function AdminDashboard() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  const handleExportStudentList = async () => {
+    if (!visibleStudents.length) return alert("Không có sinh viên phù hợp để xuất file.");
+    const XLSX = await import("xlsx");
+    const headers = ["MSSV", "Họ và tên", "Lớp", "Ngày sinh", "Nơi sinh", "Ngày vào Đoàn", "Ngày vào Đảng", "Sổ Đoàn", "Chưa kết nạp Đoàn"];
+    const rows = visibleStudents.map((student) => [
+      String(student.mssv || ""),
+      String(student.full_name || ""),
+      String(student.student_class || ""),
+      formatStudentDateForExport(student.birth_date),
+      String(student.birth_place || ""),
+      formatStudentDateForExport(student.union_date),
+      formatStudentDateForExport(student.party_date),
+      String(student.so_doan || "Chưa nộp"),
+      student.chua_ket_nap_doan ? "true" : "false",
+    ]);
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    sheet["!cols"] = [
+      { wch: 18 }, { wch: 30 }, { wch: 28 }, { wch: 13 }, { wch: 20 },
+      { wch: 15 }, { wch: 15 }, { wch: 13 }, { wch: 22 },
+    ];
+    sheet["!autofilter"] = { ref: `A1:I${rows.length + 1}` };
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Danh sach sinh vien");
+    const scopeName = studentClassFilter || "tat-ca-lop";
+    XLSX.writeFile(workbook, `danh-sach-sinh-vien-${safeExportName(scopeName)}.xlsx`);
+  };
+
+  const handleExportDrl = async () => {
+    const exportStudents = filteredReviewStudents;
+    if (!exportStudents.length) return alert("Không có sinh viên phù hợp để xuất điểm ĐRL.");
+    const XLSX = await import("xlsx");
+    const semester = semesters.find((item) => item.id === reviewSemester);
+    const semesterName = semester?.title || reviewSemester;
+    const criteria = DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => ({
+      id: item.id,
+      code: item.id.replace("_", "."),
+    })));
+
+    const summaryHeaders = ["STT", "MSSV", "Họ và tên", "Lớp", "Học kỳ", "Trạng thái", "Điểm tự chấm", "Điểm chính thức", "Xếp loại"];
+    const summaryRows = exportStudents.map((student, index) => {
+      const submission = submissionsMap[`${student.mssv}_${reviewSemester}`];
+      const status = getDRLStatus(submission);
+      const hasFinalScore = submission?.final_score !== null && submission?.final_score !== undefined && submission?.final_score !== "";
+      return [
+        index + 1,
+        String(student.mssv || ""),
+        String(student.full_name || ""),
+        String(student.student_class || ""),
+        semesterName,
+        status,
+        submission?.self_score ?? "",
+        hasFinalScore ? Number(submission.final_score) : "",
+        hasFinalScore ? getDrlClassification(submission.final_score) : "",
+      ];
+    });
+    const summarySheet = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
+    summarySheet["!cols"] = [
+      { wch: 6 }, { wch: 18 }, { wch: 30 }, { wch: 28 }, { wch: 24 },
+      { wch: 16 }, { wch: 15 }, { wch: 18 }, { wch: 15 },
+    ];
+    summarySheet["!autofilter"] = { ref: `A1:I${summaryRows.length + 1}` };
+
+    const detailHeaders = ["STT", "MSSV", "Họ và tên", "Lớp", ...criteria.map((item) => item.code), "Tổng tự chấm", "Điểm chính thức"];
+    const detailRows = exportStudents.map((student, index) => {
+      const submission = submissionsMap[`${student.mssv}_${reviewSemester}`];
+      let scoreDetail: Record<string, unknown> = {};
+      if (submission?.scores_detail && typeof submission.scores_detail === "object") {
+        scoreDetail = submission.scores_detail;
+      } else if (typeof submission?.scores_detail === "string") {
+        try { scoreDetail = JSON.parse(submission.scores_detail); } catch { scoreDetail = {}; }
+      }
+      return [
+        index + 1,
+        String(student.mssv || ""),
+        String(student.full_name || ""),
+        String(student.student_class || ""),
+        ...criteria.map((item) => scoreDetail[item.id] ?? ""),
+        submission?.self_score ?? "",
+        submission?.final_score ?? "",
+      ];
+    });
+    const detailSheet = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+    detailSheet["!cols"] = [
+      { wch: 6 }, { wch: 18 }, { wch: 30 }, { wch: 28 },
+      ...criteria.map(() => ({ wch: 7 })),
+      { wch: 15 }, { wch: 18 },
+    ];
+    detailSheet["!autofilter"] = { ref: `A1:${XLSX.utils.encode_col(detailHeaders.length - 1)}${detailRows.length + 1}` };
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, summarySheet, "Tong hop DRL");
+    XLSX.utils.book_append_sheet(workbook, detailSheet, "Chi tiet DRL");
+    const scopeName = reviewClass || "tat-ca-lop";
+    XLSX.writeFile(workbook, `diem-drl-${safeExportName(reviewSemester)}-${safeExportName(scopeName)}.xlsx`);
   };
 
   const handleOpenEditStudent = (s: any) => {
@@ -1626,15 +1748,20 @@ export default function AdminDashboard() {
                 <h2 className="text-sm sm:text-base font-bold text-[#004A52]">
                   Danh sách sinh viên ({visibleStudents.length})
                 </h2>
-                {students.length > 0 && !studentClassFilter && !studentSearch && (
-                  <button onClick={handleDeleteAllStudents} className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition shadow self-start sm:self-auto">
-                    Xóa tất cả danh sách
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  <button type="button" disabled={!visibleStudents.length} onClick={handleExportStudentList} className="rounded-xl border border-[#007A87]/25 bg-teal-50 px-3 py-2 text-[11px] font-bold text-[#00636D] transition hover:bg-teal-100 disabled:opacity-40">
+                    Xuất danh sách sinh viên
                   </button>
-                )}
+                  {students.length > 0 && !studentClassFilter && !studentSearch && (
+                    <button onClick={handleDeleteAllStudents} className="rounded-xl bg-red-600 px-3.5 py-2 text-xs font-bold text-white shadow transition hover:bg-red-700">
+                      Xóa tất cả danh sách
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* BỘ LỌC LỚP, CHỌN TRẠNG THÁI PHIẾU ĐRL & TÌM KIẾM SINH VIÊN */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4">
+              <div className="grid grid-cols-1 gap-2.5 mb-4 sm:grid-cols-2 xl:grid-cols-4">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">Lọc theo lớp học</label>
                   <select
@@ -1647,6 +1774,16 @@ export default function AdminDashboard() {
                       const count = students.filter(s => s.student_class?.trim() === name).length;
                       return <option key={name} value={name}>{name} ({count})</option>;
                     })}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Học kỳ xuất ĐRL</label>
+                  <select
+                    value={reviewSemester}
+                    onChange={e => setReviewSemester(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#EE6425]"
+                  >
+                    {semesters.length ? semesters.map((semester) => <option key={semester.id} value={semester.id}>{semester.title}</option>) : <option value={reviewSemester}>{reviewSemester}</option>}
                   </select>
                 </div>
                 <div>
@@ -2370,17 +2507,27 @@ export default function AdminDashboard() {
         {activeTab === "review" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <div className="flex justify-between items-center pb-2 border-b border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                 <h3 className="text-sm font-black text-[#004A52] uppercase">Danh sách sinh viên lớp</h3>
-                <select
-                  value={reviewSemester}
-                  onChange={e => { reviewRequest.current++; setSelectedStudent(null); setReviewSemester(e.target.value); }}
-                  className="border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-bold text-[#EE6425] outline-none bg-white"
-                >
-                  {semesters.map((s) => (
-                    <option key={s.id} value={s.id}>{s.title}</option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={reviewSemester}
+                    onChange={e => { reviewRequest.current++; setSelectedStudent(null); setReviewSemester(e.target.value); }}
+                    className="border border-slate-300 rounded-lg px-2 py-1.5 text-[11px] font-bold text-[#EE6425] outline-none bg-white"
+                  >
+                    {semesters.map((s) => (
+                      <option key={s.id} value={s.id}>{s.title}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!filteredReviewStudents.length}
+                    onClick={handleExportDrl}
+                    className="rounded-lg bg-[#F9C846] px-3 py-1.5 text-[11px] font-black text-[#004A52] transition hover:bg-[#EAB52D] disabled:opacity-40"
+                  >
+                    Xuất ĐRL
+                  </button>
+                </div>
               </div>
 
               {/* CHỌN LỚP HỌC & TRẠNG THÁI PHIẾU */}
@@ -2606,15 +2753,15 @@ export default function AdminDashboard() {
                     </div>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row justify-between items-center gap-4 bg-orange-50/50 p-4 rounded-2xl">
-                    <div>
-                      <span className="text-xs text-slate-500 block">TỔNG ĐIỂM LỚP CHẤM CHÍNH THỨC:</span>
-                      <span className="text-2xl font-black text-[#EE6425]">{grandOfficerTotalScore} / 100 điểm</span>
+                  <div className="sticky bottom-2 z-30 flex flex-col items-stretch justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 p-2.5 shadow-lg backdrop-blur sm:flex-row sm:items-center">
+                    <div className="min-w-0">
+                      <span className="block text-[9px] font-bold uppercase leading-tight text-slate-500">Tổng điểm lớp chấm chính thức</span>
+                      <span className="text-lg font-black leading-tight text-[#EE6425]">{grandOfficerTotalScore} / 100 điểm</span>
                     </div>
 
                     <button
                       onClick={handleSendFinalScore}
-                      className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow transition uppercase tracking-wider"
+                      className="w-full rounded-lg bg-[#004A52] px-4 py-2 text-[10px] font-bold uppercase tracking-wide text-white shadow transition hover:bg-[#00343a] sm:w-auto"
                     >
                       Gửi bảng điểm chính thức về cho sinh viên
                     </button>
