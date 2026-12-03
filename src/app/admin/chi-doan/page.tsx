@@ -52,6 +52,7 @@ export default function ChiDoanDashboard() {
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(false);
   const reviewRequest = useRef(0);
+  const attendanceMssvRef = useRef<Set<string>>(new Set());
   const [branchEvents, setBranchEvents] = useState<any[]>([]);
   const [selectedAttendanceEvent, setSelectedAttendanceEvent] = useState<any>(null);
   const [attendanceProofs, setAttendanceProofs] = useState<any[]>([]);
@@ -65,6 +66,7 @@ export default function ChiDoanDashboard() {
   const [attendanceQr, setAttendanceQr] = useState<any>(null);
   const [attendanceRealtimeStatus, setAttendanceRealtimeStatus] = useState("CONNECTING");
   const [attendanceNow, setAttendanceNow] = useState(Date.now());
+  const [realtimeCheckinNotice, setRealtimeCheckinNotice] = useState<any>(null);
 
   const loadClassData = async (officer: any) => {
     setLoading(true);
@@ -97,9 +99,12 @@ export default function ChiDoanDashboard() {
             .select("mssv,full_name,created_at,source")
             .eq("source", `Điểm danh Chi đoàn:${firstEvent.id}`)
             .order("created_at", { ascending: true });
-          setAttendanceProofs(proofData || []);
+          const loadedProofs = proofData || [];
+          attendanceMssvRef.current = new Set(loadedProofs.map((proof: any) => String(proof.mssv || "").toUpperCase()));
+          setAttendanceProofs(loadedProofs);
         } else {
           setSelectedAttendanceEvent(null);
+          attendanceMssvRef.current.clear();
           setAttendanceProofs([]);
         }
       }
@@ -160,6 +165,12 @@ export default function ChiDoanDashboard() {
   }, []);
 
   useEffect(() => {
+    if (!realtimeCheckinNotice) return;
+    const timer = window.setTimeout(() => setRealtimeCheckinNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [realtimeCheckinNotice]);
+
+  useEffect(() => {
     const eventId = String(selectedAttendanceEvent?.id || "");
     if (!eventId) {
       setAttendanceRealtimeStatus("CLOSED");
@@ -168,20 +179,29 @@ export default function ChiDoanDashboard() {
 
     const expectedSource = `Điểm danh Chi đoàn:${eventId}`;
     setAttendanceRealtimeStatus("CONNECTING");
+    const addRealtimeProof = (proof: any) => {
+      if (String(proof?.source || "") !== expectedSource) return;
+      const mssv = String(proof.mssv || "").toUpperCase();
+      if (!mssv || attendanceMssvRef.current.has(mssv)) return;
+      attendanceMssvRef.current.add(mssv);
+      setAttendanceProofs((current) => [...current, proof]);
+      setRealtimeCheckinNotice({
+        mssv,
+        fullName: String(proof.full_name || "Sinh viên"),
+        createdAt: proof.created_at || new Date().toISOString(),
+      });
+    };
     const channel = supabase
-      .channel(`branch-attendance-${eventId}-${Date.now()}`)
+      .channel(`branch-attendance-${eventId}`)
+      .on(
+        "broadcast",
+        { event: "student-checked-in" },
+        (message) => addRealtimeProof(message.payload),
+      )
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "proofs" },
-        (payload) => {
-          const proof = payload.new as any;
-          if (String(proof?.source || "") !== expectedSource) return;
-          setAttendanceProofs((current) => {
-            const mssv = String(proof.mssv || "").toUpperCase();
-            if (current.some((item) => String(item.mssv || "").toUpperCase() === mssv)) return current;
-            return [...current, proof];
-          });
-        },
+        (payload) => addRealtimeProof(payload.new),
       )
       .subscribe((status) => setAttendanceRealtimeStatus(status));
 
@@ -199,7 +219,9 @@ export default function ChiDoanDashboard() {
       .eq("source", `Điểm danh Chi đoàn:${event.id}`)
       .order("created_at", { ascending: true });
     if (error) alert("Không tải được dữ liệu điểm danh: " + error.message);
-    setAttendanceProofs(data || []);
+    const loadedProofs = data || [];
+    attendanceMssvRef.current = new Set(loadedProofs.map((proof: any) => String(proof.mssv || "").toUpperCase()));
+    setAttendanceProofs(loadedProofs);
     setAttendanceLoading(false);
   };
 
@@ -248,6 +270,7 @@ export default function ChiDoanDashboard() {
     setAttendanceTitle("");
     setAttendanceStartTime("");
     setAttendanceEndTime("");
+    attendanceMssvRef.current.clear();
     setAttendanceProofs([]);
     setSelectedAttendanceEvent(newEvent);
     alert(`Đã tạo điểm danh cho lớp ${assignedClass}. Mã điểm danh: ${newEvent.id}`);
@@ -871,6 +894,23 @@ export default function ChiDoanDashboard() {
         </div>
 
       </div>
+
+      {realtimeCheckinNotice && (
+        <div role="status" aria-live="polite" className="fixed right-4 top-4 z-[70] w-[calc(100%-2rem)] max-w-sm overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-2xl sm:right-6 sm:top-6">
+          <div className="flex items-center gap-3 p-4">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xl font-black text-emerald-700">✓</div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <p className="text-xs font-black uppercase tracking-wide text-emerald-700">Điểm danh realtime</p>
+                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+              </div>
+              <p className="mt-1 truncate text-sm font-black text-[#004A52]">{realtimeCheckinNotice.fullName}</p>
+              <p className="mt-0.5 text-[11px] text-slate-500">{realtimeCheckinNotice.mssv} • {new Date(realtimeCheckinNotice.createdAt).toLocaleTimeString("vi-VN")}</p>
+            </div>
+            <button type="button" onClick={() => setRealtimeCheckinNotice(null)} className="flex h-7 w-7 items-center justify-center rounded-lg text-lg text-slate-400 hover:bg-slate-100">×</button>
+          </div>
+        </div>
+      )}
 
       {attendanceQr && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) setAttendanceQr(null); }}>

@@ -22,6 +22,32 @@ function formatEventDateTime(value: unknown) {
   return Number.isNaN(date.getTime()) ? String(value || "") : date.toLocaleString("vi-VN");
 }
 
+async function broadcastBranchCheckin(eventId: string, proof: Record<string, unknown>) {
+  const channel = supabase.channel(`branch-attendance-${eventId}`);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(new Error("Kết nối WebSocket quá thời gian.")), 8000);
+      channel.subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          window.clearTimeout(timeout);
+          resolve();
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          window.clearTimeout(timeout);
+          reject(new Error(`WebSocket ${status.toLowerCase()}.`));
+        }
+      });
+    });
+    const result = await channel.send({
+      type: "broadcast",
+      event: "student-checked-in",
+      payload: proof,
+    });
+    if (result !== "ok") throw new Error(`Không gửi được thông báo realtime: ${result}`);
+  } finally {
+    await supabase.removeChannel(channel);
+  }
+}
+
 export default function DiemDanhPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -148,6 +174,15 @@ export default function DiemDanhPage() {
     if (error) {
       setCheckingIn(false);
       return setErrorMsg("Lỗi khi lưu điểm danh: " + error.message);
+    }
+
+    if (branchTargetClass) {
+      void broadcastBranchCheckin(String(matchedEvent.id), {
+        ...newProof,
+        created_at: new Date().toISOString(),
+      }).catch((broadcastError) => {
+        console.error("Không gửi được thông báo điểm danh realtime:", broadcastError);
+      });
     }
 
     setSuccessInfo({
