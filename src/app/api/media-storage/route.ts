@@ -47,7 +47,7 @@ export async function POST(request: Request) {
     if (requestedGroup === "avatar" && declaredMimeType && !["image/jpeg", "image/png", "image/webp"].includes(declaredMimeType)) {
       return NextResponse.json({ error: "Ảnh đại diện chỉ chấp nhận tệp JPG, PNG hoặc WEBP." }, { status: 415 });
     }
-    const group = requestedGroup === "minhchung" || requestedGroup === "avatar"
+    const group = requestedGroup === "minhchung" || requestedGroup === "avatar" || requestedGroup === "file"
       ? requestedGroup
       : declaredMimeType
         ? (declaredMimeType.startsWith("image/") ? "web" : "file")

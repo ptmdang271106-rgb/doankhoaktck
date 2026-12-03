@@ -10,6 +10,7 @@ function isImageFile(file: File) {
 
 function resolveStorageGroup(file: File, requestedGroup: MediaStorageGroup): MediaStorageGroup {
   if (requestedGroup === "minhchung") return "minhchung";
+  if (requestedGroup === "file") return "file";
   if (requestedGroup === "avatar") {
     const mimeType = file.type.toLowerCase();
     if (!(AVATAR_MIME_TYPES.has(mimeType) || (!mimeType && AVATAR_EXTENSION.test(file.name)))) {
@@ -18,7 +19,7 @@ function resolveStorageGroup(file: File, requestedGroup: MediaStorageGroup): Med
     return "avatar";
   }
 
-  // Ảnh web dùng nhóm web; mọi tệp thông thường không phải ảnh dùng nhóm file.
+  // Nhóm web chỉ giữ ảnh; tệp không phải ảnh tự chuyển sang nhóm file.
   return isImageFile(file) ? "web" : "file";
 }
 

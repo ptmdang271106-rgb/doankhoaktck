@@ -337,7 +337,7 @@ export default function AdminDashboard() {
     const blob = await response.blob();
     const extension = blob.type.split("/")[1]?.replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "webp";
     const file = new File([blob], `media-${Date.now()}.${extension}`, { type: blob.type || "image/webp" });
-    return uploadMediaFile(file, "web", "website/content");
+    return uploadMediaFile(file, "file", "website/content");
   }
 
   async function publishEditorImages(editor: HTMLDivElement | null) {
@@ -650,7 +650,7 @@ export default function AdminDashboard() {
     if (!file) return;
     setUploadingBannerFile(true);
     try {
-      const url = await uploadMediaFile(file, "web", "website/banners");
+      const url = await uploadMediaFile(file, "file", "website/banners");
       setNewBannerImage(url);
     } catch (err: any) {
       alert("Lỗi tải ảnh lên Media API: " + (err.message || "Thất bại"));
