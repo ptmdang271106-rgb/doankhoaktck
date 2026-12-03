@@ -10,12 +10,11 @@ import { searchStudents } from "@/lib/student-search";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { ProofLinks } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
-import { storeRemoteImage, uploadImage } from "@/lib/cloudinary";
 import { getEventQr } from "@/app/image-upload";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
 import { endImageSession } from "@/app/dang-nhap/actions";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
-import type { ProofStorage } from "@/lib/proof-storage";
+import { uploadMediaFile } from "@/lib/media-storage";
 
 const EVENT_CRITERIA_OPTIONS = [
   { code: "I.1", label: "I.1 Điểm TB học tập tích lũy thang 4", max: 5 },
@@ -139,7 +138,6 @@ export default function AdminDashboard() {
   const [semesters, setSemesters] = useState<any[]>([]);
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
   const [supportFilter, setSupportFilter] = useState<"all" | SupportRequest["status"]>("all");
-  const [mediaStorage, setMediaStorage] = useState<ProofStorage>("cloudinary");
   const [savingMediaStorage, setSavingMediaStorage] = useState(false);
 
   // State sinh viên
@@ -331,10 +329,15 @@ export default function AdminDashboard() {
 
   async function publishImage(src: string) {
     if (!src) return "";
-    if (!src.startsWith("blob:") && !src.startsWith("data:image/")) return storeRemoteImage(src);
+    if (!src.startsWith("blob:") && !src.startsWith("data:image/")) {
+      return src;
+    }
     const response = await fetch(src);
     if (!response.ok) throw new Error("Không đọc được ảnh đã chọn.");
-    return uploadImage(await response.blob());
+    const blob = await response.blob();
+    const extension = blob.type.split("/")[1]?.replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "webp";
+    const file = new File([blob], `media-${Date.now()}.${extension}`, { type: blob.type || "image/webp" });
+    return uploadMediaFile(file, "web", "website/content");
   }
 
   async function publishEditorImages(editor: HTMLDivElement | null) {
@@ -386,15 +389,6 @@ export default function AdminDashboard() {
       .order("created_at", { ascending: false });
     if (supportData) setSupportRequests(supportData as SupportRequest[]);
 
-    const { data: mediaSetting } = await supabase
-      .from("site_settings")
-      .select("value")
-      .eq("key", "proof_storage_provider")
-      .maybeSingle();
-    if (mediaSetting?.value === "cloudinary" || mediaSetting?.value === "google-drive") {
-      setMediaStorage(mediaSetting.value);
-    }
-
     const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score,scores_detail");
     if (subData) {
       const map: Record<string, any> = {};
@@ -411,7 +405,7 @@ export default function AdminDashboard() {
     setSavingMediaStorage(true);
     const { error } = await supabase.from("site_settings").upsert({
       key: "proof_storage_provider",
-      value: mediaStorage,
+      value: "google-drive",
       updated_at: new Date().toISOString(),
     }, { onConflict: "key" });
     setSavingMediaStorage(false);
@@ -422,7 +416,7 @@ export default function AdminDashboard() {
     setAdminNotice({
       type: "success",
       title: "Đã cập nhật nơi lưu minh chứng",
-      message: mediaStorage === "google-drive" ? "Tệp mới sẽ lưu tại Drive." : "Tệp mới sẽ lưu tại Cloudinary.",
+      message: "Toàn bộ tệp mới sẽ lưu qua media.khanhduy.id.vn.",
     });
   };
 
@@ -656,10 +650,10 @@ export default function AdminDashboard() {
     if (!file) return;
     setUploadingBannerFile(true);
     try {
-      const url = await uploadImage(file);
+      const url = await uploadMediaFile(file, "web", "website/banners");
       setNewBannerImage(url);
     } catch (err: any) {
-      alert("Lỗi tải ảnh lên Cloudinary: " + (err.message || "Thất bại"));
+      alert("Lỗi tải ảnh lên Media API: " + (err.message || "Thất bại"));
     } finally {
       setUploadingBannerFile(false);
       e.target.value = "";
@@ -2185,37 +2179,24 @@ export default function AdminDashboard() {
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
             <div className="max-w-3xl">
               <span className="rounded-full bg-teal-50 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[#007A87]">Media</span>
-              <h2 className="mt-3 text-xl font-black text-[#004A52]">Nơi lưu trữ minh chứng mặc định</h2>
-              <p className="mt-2 text-xs leading-5 text-slate-500">Cấu hình này áp dụng cho toàn bộ tệp minh chứng sinh viên tải lên sau thời điểm lưu. Các tệp cũ vẫn giữ nguyên tại kho hiện tại.</p>
+              <h2 className="mt-3 text-xl font-black text-[#004A52]">Media Storage API</h2>
+              <p className="mt-2 text-xs leading-5 text-slate-500">Toàn bộ ảnh đại diện, minh chứng, bài viết, sự kiện, banner và mã QR mới đều được lưu qua media.khanhduy.id.vn. Tệp cũ vẫn giữ nguyên đường dẫn hiện tại.</p>
 
-              <div className="mt-6 grid gap-3 sm:grid-cols-2">
+              <div className="mt-6 grid gap-3">
                 <button
                   type="button"
-                  onClick={() => setMediaStorage("google-drive")}
-                  className={`rounded-2xl border p-5 text-left transition ${mediaStorage === "google-drive" ? "border-[#007A87] bg-teal-50 ring-2 ring-teal-100" : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"}`}
+                  className="rounded-2xl border border-[#007A87] bg-teal-50 p-5 text-left ring-2 ring-teal-100"
                 >
                   <div className="flex items-center justify-between gap-3">
-                    <strong className="text-sm text-[#004A52]">Drive</strong>
-                    <span className={`h-4 w-4 rounded-full border-4 ${mediaStorage === "google-drive" ? "border-[#007A87] bg-white" : "border-slate-300"}`} />
+                    <strong className="text-sm text-[#004A52]">media.khanhduy.id.vn</strong>
+                    <span className="h-4 w-4 rounded-full border-4 border-[#007A87] bg-white" />
                   </div>
-                  <p className="mt-2 text-xs leading-5 text-slate-500">Google Drive Storage API v1, nhóm lưu trữ minh chứng.</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setMediaStorage("cloudinary")}
-                  className={`rounded-2xl border p-5 text-left transition ${mediaStorage === "cloudinary" ? "border-[#EE6425] bg-orange-50 ring-2 ring-orange-100" : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"}`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <strong className="text-sm text-[#004A52]">Cloudinary</strong>
-                    <span className={`h-4 w-4 rounded-full border-4 ${mediaStorage === "cloudinary" ? "border-[#EE6425] bg-white" : "border-slate-300"}`} />
-                  </div>
-                  <p className="mt-2 text-xs leading-5 text-slate-500">Kho ảnh và PDF Cloudinary hiện có của hệ thống.</p>
+                  <p className="mt-2 text-xs leading-5 text-slate-500">API v1 với các nhóm avatar, minhchung và web. API key chỉ được sử dụng phía máy chủ.</p>
                 </button>
               </div>
 
               <div className="mt-5 flex flex-col gap-3 rounded-xl bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-xs text-slate-600">Đang chọn: <strong className="text-[#004A52]">{mediaStorage === "google-drive" ? "Drive" : "Cloudinary"}</strong></p>
+                <p className="text-xs text-slate-600">Đang sử dụng: <strong className="text-[#004A52]">Media Storage API</strong></p>
                 <button type="button" disabled={savingMediaStorage} onClick={saveMediaStorage} className="rounded-xl bg-[#EE6425] px-5 py-2.5 text-xs font-black text-white shadow transition hover:bg-[#d85216] disabled:opacity-50">
                   {savingMediaStorage ? "Đang lưu..." : "Lưu cấu hình Media"}
                 </button>
@@ -3329,7 +3310,7 @@ export default function AdminDashboard() {
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                         </svg>
-                        <span>{uploadingBannerFile ? "Đang tải ảnh lên Cloudinary..." : "Tải ảnh từ máy"}</span>
+                        <span>{uploadingBannerFile ? "Đang tải ảnh lên Media API..." : "Tải ảnh từ máy"}</span>
                         <input
                           type="file"
                           accept="image/*"

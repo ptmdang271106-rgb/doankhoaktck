@@ -5,20 +5,17 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { storeRemoteImage, uploadProofFile } from "@/lib/cloudinary";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
 import Footer from "@/components/Footer";
-import { deleteProofFromStorage, ProofStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
+import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
 
-async function uploadProofFiles(files: File[], storage: ProofStorage, folder: string, onError?: (message: string) => void) {
+async function uploadProofFiles(files: File[], folder: string, onError?: (message: string) => void) {
   const urls: string[] = [];
   const errors: string[] = [];
   for (const file of files) {
     try {
-      urls.push(storage === "google-drive"
-        ? await uploadProofToGoogleDrive(file, folder)
-        : await uploadProofFile(file));
+      urls.push(await uploadProofToGoogleDrive(file, folder));
     } catch (error) {
       errors.push(`${file.name}: ${error instanceof Error ? error.message : "Tải thất bại"}`);
     }
@@ -32,11 +29,7 @@ function combineProofs(...values: string[]) {
 }
 
 async function storeProofImages(value: string) {
-  const links = await Promise.all(proofUrls(value).map(url =>
-    /^https?:\/\//i.test(url) && /\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp|tiff?|ico)(?:[?#]|$)/i.test(url)
-      ? storeRemoteImage(url) : url
-  ));
-  return links.join("\n");
+  return proofUrls(value).join("\n");
 }
 
 // Dữ liệu tiêu chí đầy đủ chuẩn Quyết định 147/QĐ-ĐHKTCN
@@ -175,7 +168,6 @@ export default function CongDRLPage() {
   const [proofCategory, setProofCategory] = useState(PROOF_CATEGORY_SECTIONS[0].items[0].label);
   const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].max);
   const [proofUrl, setProofUrl] = useState("");
-  const [proofStorage, setProofStorage] = useState<ProofStorage>("cloudinary");
   const [submittingProof, setSubmittingProof] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const selectedProofCriterion = PROOF_CATEGORY_SECTIONS
@@ -220,13 +212,6 @@ export default function CongDRLPage() {
     const timeout = window.setTimeout(() => setNotice(null), 6000);
     return () => window.clearTimeout(timeout);
   }, [notice]);
-
-  useEffect(() => {
-    supabase.from("site_settings").select("value").eq("key", "proof_storage_provider").maybeSingle()
-      .then(({ data }) => {
-        if (data?.value === "google-drive" || data?.value === "cloudinary") setProofStorage(data.value);
-      });
-  }, []);
 
   const checkSemesterStatus = (sem: any) => {
     if (!sem) return;
@@ -316,7 +301,7 @@ export default function CongDRLPage() {
     if (!files.length) return;
     setUploadingFile(true);
     try {
-      const uploaded = await uploadProofFiles(files, proofStorage, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
+      const uploaded = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
       setProofUrl(prev => combineProofs(prev, uploaded));
     } catch (error) {
       setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
@@ -332,7 +317,7 @@ export default function CongDRLPage() {
 
     setUploadingItemId(itemId);
     try {
-      const uploadedUrl = await uploadProofFiles(files, proofStorage, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
+      const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
       if (!uploadedUrl) return;
       const record = {
         mssv: currentUser.mssv,
@@ -624,8 +609,8 @@ export default function CongDRLPage() {
                 <h2 className="text-xs font-black uppercase text-[#004A52]">Nơi lưu trữ minh chứng</h2>
                 <p className="mt-0.5 text-[11px] text-slate-500">Nơi lưu được Admin Tối Cao thiết lập cho toàn hệ thống.</p>
               </div>
-              <span className={`inline-flex rounded-xl border px-4 py-2.5 text-xs font-black ${proofStorage === "google-drive" ? "border-[#007A87] bg-teal-50 text-[#00636d]" : "border-[#EE6425] bg-orange-50 text-[#d85216]"}`}>
-                {proofStorage === "google-drive" ? "Drive" : "Cloudinary"}
+              <span className="inline-flex rounded-xl border border-[#007A87] bg-teal-50 px-4 py-2.5 text-xs font-black text-[#00636d]">
+                Media Drive
               </span>
             </div>
           </div>

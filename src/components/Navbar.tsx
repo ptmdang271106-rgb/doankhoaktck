@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { endImageSession, changeUserPassword } from "@/app/dang-nhap/actions";
-import { uploadImage } from "@/lib/cloudinary";
+import { uploadMediaFile } from "@/lib/media-storage";
 
 export default function Navbar() {
   const router = useRouter();
@@ -72,12 +72,13 @@ export default function Navbar() {
 
   const handleAvatarChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file || !file.type.startsWith("image/")) return;
+    if (!file) return;
     if (!currentUser) return;
 
     setAvatarUploading(true);
     try {
-      const uploadedUrl = await uploadImage(file);
+      const owner = String(currentUser.mssv || currentUser.username || "user").replace(/[^a-zA-Z0-9_-]/g, "-");
+      const uploadedUrl = await uploadMediaFile(file, "avatar", owner);
       const avatarKey = `ctut_avatar_${currentUser.mssv || currentUser.username || "user"}`;
       localStorage.setItem(avatarKey, uploadedUrl);
       setAvatarUrl(uploadedUrl);
@@ -354,7 +355,7 @@ export default function Navbar() {
                   className="h-10 w-10 rounded-full object-cover border border-orange-200 shadow-2xs"
                 />
                 <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#007A87] text-[11px] font-black text-white">{avatarUploading ? "…" : "+"}</span>
-                <input type="file" accept="image/*" disabled={avatarUploading} onChange={handleAvatarChange} className="hidden" />
+                <input type="file" accept="image/jpeg,image/png,image/webp" disabled={avatarUploading} onChange={handleAvatarChange} className="hidden" />
               </label>
               <div className="min-w-0 flex-1">
                 <h4 className="font-extrabold text-slate-900 text-xs truncate leading-snug">

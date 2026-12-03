@@ -17,7 +17,7 @@ export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (ur
 
   useEffect(() => {
     const unknownDriveUrls = urls.filter((url) =>
-      /\/api\/v1\/minhchung\/stream\//.test(url)
+      /\/api\/v1\/minhchung\/(?:stream|thumbnail)(?:\/|\?)/.test(url)
       && !/\.(?:jpe?g|jfif|png|webp|gif|avif|heic|heif|bmp|tiff?|ico|svg)(?:[?#]|$)/i.test(url),
     );
     if (!unknownDriveUrls.length) return;
