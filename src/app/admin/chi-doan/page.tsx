@@ -67,6 +67,8 @@ export default function ChiDoanDashboard() {
   const [attendanceRealtimeStatus, setAttendanceRealtimeStatus] = useState("CONNECTING");
   const [attendanceNow, setAttendanceNow] = useState(Date.now());
   const [realtimeCheckinNotice, setRealtimeCheckinNotice] = useState<any>(null);
+  const [attendanceEventToDelete, setAttendanceEventToDelete] = useState<any>(null);
+  const [deletingAttendanceEvent, setDeletingAttendanceEvent] = useState(false);
 
   const loadClassData = async (officer: any) => {
     setLoading(true);
@@ -280,6 +282,39 @@ export default function ChiDoanDashboard() {
     const result = await getEventQr(String(event.id));
     if ("error" in result) return alert(result.error);
     setAttendanceQr({ ...event, qrUrl: result.url });
+  };
+
+  const deleteBranchAttendanceEvent = async () => {
+    const eventToDelete = attendanceEventToDelete;
+    if (!eventToDelete || deletingAttendanceEvent) return;
+
+    setDeletingAttendanceEvent(true);
+    const eventId = String(eventToDelete.id);
+    const source = `Điểm danh Chi đoàn:${eventId}`;
+    const { error: eventError } = await supabase.from("events").delete().eq("id", eventId);
+    if (eventError) {
+      setDeletingAttendanceEvent(false);
+      return alert("Không xóa được đợt điểm danh: " + eventError.message);
+    }
+
+    const { error: proofsError } = await supabase.from("proofs").delete().eq("source", source);
+    const remainingEvents = branchEvents.filter((item) => String(item.id) !== eventId);
+    setBranchEvents(remainingEvents);
+    setAttendanceEventToDelete(null);
+    setAttendanceQr((current: any) => String(current?.id || "") === eventId ? null : current);
+    attendanceMssvRef.current.clear();
+    setAttendanceProofs([]);
+
+    if (remainingEvents.length) {
+      await loadAttendanceForEvent(remainingEvents[0]);
+    } else {
+      setSelectedAttendanceEvent(null);
+    }
+    setDeletingAttendanceEvent(false);
+
+    if (proofsError) {
+      alert(`Đã xóa đợt điểm danh nhưng chưa xóa hết dữ liệu sinh viên: ${proofsError.message}`);
+    }
   };
 
   const attendanceByMssv = new Map(attendanceProofs.map((proof) => [String(proof.mssv).toUpperCase(), proof]));
@@ -585,6 +620,7 @@ export default function ChiDoanDashboard() {
                     <>
                       <button type="button" disabled={attendanceLoading} onClick={() => loadAttendanceForEvent(selectedAttendanceEvent)} className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50">{attendanceLoading ? "Đang tải..." : "Làm mới"}</button>
                       <button type="button" onClick={() => showAttendanceQr(selectedAttendanceEvent)} className="rounded-xl bg-[#004A52] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#00343a]">Mã QR</button>
+                      <button type="button" onClick={() => setAttendanceEventToDelete(selectedAttendanceEvent)} className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-bold text-red-600 transition hover:bg-red-100">Xóa đợt</button>
                     </>
                   )}
                 </div>
@@ -894,6 +930,46 @@ export default function ChiDoanDashboard() {
         </div>
 
       </div>
+
+      {attendanceEventToDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-attendance-title"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !deletingAttendanceEvent) setAttendanceEventToDelete(null);
+          }}
+        >
+          <div className="w-full max-w-xl overflow-hidden rounded-2xl border-2 border-[#007A87]/20 bg-white shadow-2xl">
+            <div className="grid sm:grid-cols-[10rem_1fr]">
+              <div className="flex flex-col items-center justify-center bg-[#007A87] px-5 py-7 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F9C846] text-[#004A52]">
+                  <svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16m-10 4v6m4-6v6m1-10V4H9v3m-2 0 1 14h8l1-14" />
+                  </svg>
+                </div>
+                <span className="mt-3 text-[10px] font-black uppercase tracking-widest text-[#F9C846]">Xác nhận xóa</span>
+              </div>
+              <div className="p-6">
+                <h2 id="delete-attendance-title" className="text-lg font-black text-[#004A52]">Xóa đợt điểm danh?</h2>
+                <p className="mt-2 text-sm leading-6 text-slate-600">
+                  Đợt <strong>“{attendanceEventToDelete.title}”</strong> cùng toàn bộ kết quả điểm danh của sinh viên trong đợt này sẽ bị xóa.
+                </p>
+                <div className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                  Mã điểm danh: <span className="font-mono font-black">{attendanceEventToDelete.id}</span>
+                </div>
+                <div className="mt-6 grid grid-cols-2 gap-3">
+                  <button type="button" disabled={deletingAttendanceEvent} onClick={() => setAttendanceEventToDelete(null)} className="rounded-xl border border-[#007A87]/25 px-4 py-2.5 text-sm font-bold text-[#00636D] hover:bg-teal-50 disabled:opacity-50">Hủy</button>
+                  <button type="button" disabled={deletingAttendanceEvent} onClick={deleteBranchAttendanceEvent} className="rounded-xl bg-[#F9C846] px-4 py-2.5 text-sm font-black text-[#004A52] hover:bg-[#EAB52D] disabled:cursor-wait disabled:opacity-60">
+                    {deletingAttendanceEvent ? "Đang xóa..." : "Xóa đợt"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {realtimeCheckinNotice && (
         <div role="status" aria-live="polite" className="fixed right-4 top-4 z-[70] w-[calc(100%-2rem)] max-w-sm overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-2xl sm:right-6 sm:top-6">
