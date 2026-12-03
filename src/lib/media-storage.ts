@@ -23,10 +23,10 @@ function resolveStorageGroup(file: File, requestedGroup: MediaStorageGroup): Med
   return isImageFile(file) ? "web" : "file";
 }
 
-function uniqueUploadFile(file: File) {
+function uniqueUploadName(file: File) {
   const extension = file.name.match(/\.[^.]+$/)?.[0] || "";
   const baseName = file.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 80) || "media";
-  return new File([file], `${baseName}-${Date.now()}${extension}`, { type: file.type, lastModified: file.lastModified });
+  return `${baseName}-${Date.now()}${extension}`;
 }
 
 async function prepareImageForUpload(file: File) {
@@ -56,7 +56,9 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
   }
 
   const body = new FormData();
-  body.append("file", uniqueUploadFile(preparedFile));
+  // Keep the original File as-is. The optional third argument only changes
+  // the Drive filename; it does not re-encode, resize, or recompress bytes.
+  body.append("file", preparedFile, uniqueUploadName(preparedFile));
   const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : "";
   const response = await fetch(`${apiBase}/api/v1/${storageGroup}/upload${query}`, {
     method: "POST",

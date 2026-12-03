@@ -1055,10 +1055,20 @@ export default function AdminDashboard() {
   const handleExportStudentList = async () => {
     if (!visibleStudents.length) return alert("Không có sinh viên phù hợp để xuất file.");
     const XLSX = await import("xlsx");
-    const headers = ["MSSV", "Họ và tên", "Lớp", "Ngày sinh", "Nơi sinh", "Ngày vào Đoàn", "Ngày vào Đảng", "Sổ Đoàn", "Chưa kết nạp Đoàn"];
-    const rows = visibleStudents.map((student) => [
+    const headers = ["MSSV", "Họ và tên", "Tên", "Chữ cái tên", "Lớp", "Ngày sinh", "Nơi sinh", "Ngày vào Đoàn", "Ngày vào Đảng", "Sổ Đoàn", "Chưa kết nạp Đoàn"];
+    const sortedStudents = [...visibleStudents].sort((a, b) => {
+      const getGivenName = (student: any) => String(student.full_name || "").trim().split(/\s+/).filter(Boolean).pop() || "";
+      const nameCompare = getGivenName(a).localeCompare(getGivenName(b), "vi", { sensitivity: "base" });
+      return nameCompare || String(a.full_name || "").localeCompare(String(b.full_name || ""), "vi", { sensitivity: "base" });
+    });
+    const rows = sortedStudents.map((student) => {
+      const fullName = String(student.full_name || "").trim();
+      const givenName = fullName.split(/\s+/).filter(Boolean).pop() || "";
+      return [
       String(student.mssv || ""),
-      String(student.full_name || ""),
+      fullName,
+      givenName,
+      givenName.charAt(0).toLocaleUpperCase("vi-VN"),
       String(student.student_class || ""),
       formatStudentDateForExport(student.birth_date),
       String(student.birth_place || ""),
@@ -1066,13 +1076,14 @@ export default function AdminDashboard() {
       formatStudentDateForExport(student.party_date),
       String(student.so_doan || "Chưa nộp"),
       student.chua_ket_nap_doan ? "true" : "false",
-    ]);
+      ];
+    });
     const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
     sheet["!cols"] = [
-      { wch: 18 }, { wch: 30 }, { wch: 28 }, { wch: 13 }, { wch: 20 },
+      { wch: 18 }, { wch: 30 }, { wch: 18 }, { wch: 12 }, { wch: 28 }, { wch: 13 }, { wch: 20 },
       { wch: 15 }, { wch: 15 }, { wch: 13 }, { wch: 22 },
     ];
-    sheet["!autofilter"] = { ref: `A1:I${rows.length + 1}` };
+    sheet["!autofilter"] = { ref: `A1:K${rows.length + 1}` };
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, "Danh sach sinh vien");
     const scopeName = studentClassFilter || "tat-ca-lop";
@@ -1080,7 +1091,11 @@ export default function AdminDashboard() {
   };
 
   const handleExportDrl = async () => {
-    const exportStudents = filteredReviewStudents;
+    const getGivenName = (student: any) => String(student.full_name || "").trim().split(/\s+/).filter(Boolean).pop() || "";
+    const exportStudents = [...filteredReviewStudents].sort((a, b) =>
+      getGivenName(a).localeCompare(getGivenName(b), "vi", { sensitivity: "base" })
+      || String(a.full_name || "").localeCompare(String(b.full_name || ""), "vi", { sensitivity: "base" }),
+    );
     if (!exportStudents.length) return alert("Không có sinh viên phù hợp để xuất điểm ĐRL.");
     const XLSX = await import("xlsx");
     const semester = semesters.find((item) => item.id === reviewSemester);

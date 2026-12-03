@@ -4,6 +4,20 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 Điền `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` và `CLOUDINARY_API_SECRET` trong `.env` theo [.env.example](.env.example). Máy chủ ký từng lượt tải ảnh cho người dùng đã đăng nhập. Khi triển khai, đặt ba biến này trong môi trường máy chủ.
 
+## Upload Media trực tiếp
+
+Các hàm `uploadMediaFile` gọi thẳng `https://media.khanhduy.id.vn/api/v1/.../upload`,
+không gửi file qua `/api/media-storage` của Next/Vercel. Cấu hình khi build:
+
+```env
+NEXT_PUBLIC_MEDIA_STORAGE_API_URL=https://media.khanhduy.id.vn
+NEXT_PUBLIC_MEDIA_STORAGE_API_KEY=<khóa upload riêng, không dùng khóa admin>
+```
+
+Ảnh được gửi bằng `multipart/form-data` từ `File` gốc. Ứng dụng không resize, không đổi
+định dạng và không nén lại; kích thước/độ phân giải ảnh được giữ nguyên. Không đặt
+`Content-Type` thủ công để trình duyệt tự tạo boundary multipart.
+
 First, run the development server:
 
 ```bash
