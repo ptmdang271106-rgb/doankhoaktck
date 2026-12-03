@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
-export function proofUrls(value = "") {
+export function proofUrls(value?: unknown) {
+  if (typeof value !== "string" || !value.trim()) return [];
   return [...new Set(value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
 }
 

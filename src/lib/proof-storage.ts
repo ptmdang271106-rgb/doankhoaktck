@@ -18,18 +18,21 @@ export async function uploadProofToGoogleDrive(file: File, folder?: string): Pro
   return result.url;
 }
 
-export async function deleteProofFromStorage(url: string): Promise<boolean> {
-  if (/^https:\/\/res\.cloudinary\.com\//i.test(url)) {
-    const result = await deleteCloudinaryProof(url);
+export async function deleteProofFromStorage(url: unknown): Promise<boolean> {
+  if (typeof url !== "string" || !url.trim()) return false;
+  const normalizedUrl = url.trim();
+
+  if (/^https:\/\/res\.cloudinary\.com\//i.test(normalizedUrl)) {
+    const result = await deleteCloudinaryProof(normalizedUrl);
     if ("error" in result) throw new Error(result.error);
     return !("skipped" in result);
   }
 
-  if (/\/api\/v1\/minhchung\/stream\/[A-Za-z0-9_-]+(?:[?#]|$)/.test(url)) {
+  if (/\/api\/v1\/minhchung\/stream\/[A-Za-z0-9_-]+(?:[?#]|$)/.test(normalizedUrl)) {
     const response = await fetch("/api/proof-storage/google-drive", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url: normalizedUrl }),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) throw new Error(result?.error || "Không xóa được tệp trên Google Drive.");
