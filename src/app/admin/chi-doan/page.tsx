@@ -8,7 +8,7 @@ import { ProofLinks } from "@/components/ProofLinks";
 import { searchStudents } from "@/lib/student-search";
 import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
-import { getEventQr } from "@/app/image-upload";
+import { getEventQr } from "@/lib/event-qr";
 
 function formatAttendanceDateTime(value: unknown) {
   const date = new Date(String(value || ""));

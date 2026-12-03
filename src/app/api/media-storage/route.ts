@@ -88,7 +88,9 @@ export async function POST(request: Request) {
     const mimeType = uploaded?.mimeType || uploaded?.data?.mimeType || uploaded?.file?.mimeType || uploaded?.data?.file?.mimeType;
     const rawThumbnailUrl = uploaded?.thumbnailUrl || uploaded?.data?.thumbnailUrl
       || uploaded?.file?.thumbnailUrl || uploaded?.data?.file?.thumbnailUrl;
-    const thumbnailUrl = typeof mimeType !== "string" || mimeType.startsWith("image/")
+    const isImage = declaredMimeType.startsWith("image/")
+      || (typeof mimeType === "string" && mimeType.startsWith("image/"));
+    const thumbnailUrl = isImage
       ? normalizeMediaUrl(rawThumbnailUrl, apiBase)
       : "";
     const streamUrl = normalizeMediaUrl(

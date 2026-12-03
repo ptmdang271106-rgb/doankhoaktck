@@ -10,9 +10,8 @@ import { searchStudents } from "@/lib/student-search";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { ProofLinks } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
-import { getEventQr } from "@/app/image-upload";
+import { getEventQr } from "@/lib/event-qr";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
-import { endImageSession } from "@/app/dang-nhap/actions";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { uploadMediaFile } from "@/lib/media-storage";
 
@@ -293,7 +292,7 @@ export default function AdminDashboard() {
     if (previewUrls.current.delete(url)) URL.revokeObjectURL(url);
   }
 
-  function pickImage(input: HTMLInputElement, onPick: (url: string) => void) {
+  async function pickImage(input: HTMLInputElement, onPick: (url: string) => void) {
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
@@ -301,14 +300,17 @@ export default function AdminDashboard() {
       alert("Vui lòng chọn tệp hình ảnh.");
       return;
     }
-    const url = URL.createObjectURL(file);
-    previewUrls.current.add(url);
-    onPick(url);
+    try {
+      const url = await uploadMediaFile(file, "file", "website/content");
+      onPick(url);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Không tải được ảnh lên Media API.");
+    }
   }
 
-  function insertImage(input: HTMLInputElement, editor: HTMLDivElement | null) {
+  async function insertImage(input: HTMLInputElement, editor: HTMLDivElement | null) {
     if (!editor) return;
-    pickImage(input, url => {
+    await pickImage(input, url => {
       const image = document.createElement("img");
       image.src = url;
       image.style.maxWidth = "100%";
@@ -329,15 +331,11 @@ export default function AdminDashboard() {
 
   async function publishImage(src: string) {
     if (!src) return "";
-    if (!src.startsWith("blob:") && !src.startsWith("data:image/")) {
-      return src;
+    // File input đã được đẩy lên Media API ngay khi chọn; chỉ giữ lại URL ngoài do người dùng dán.
+    if (src.startsWith("blob:") || src.startsWith("data:image/")) {
+      throw new Error("Ảnh chưa được tải lên Media API. Vui lòng chọn lại ảnh.");
     }
-    const response = await fetch(src);
-    if (!response.ok) throw new Error("Không đọc được ảnh đã chọn.");
-    const blob = await response.blob();
-    const extension = blob.type.split("/")[1]?.replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "webp";
-    const file = new File([blob], `media-${Date.now()}.${extension}`, { type: blob.type || "image/webp" });
-    return uploadMediaFile(file, "file", "website/content");
+    return src;
   }
 
   async function publishEditorImages(editor: HTMLDivElement | null) {
@@ -1467,10 +1465,7 @@ export default function AdminDashboard() {
                   localStorage.removeItem("ctut_current_user");
                   sessionStorage.removeItem("ctut_current_user");
                   router.replace("/dang-nhap");
-                  void Promise.allSettled([
-                    endImageSession(),
-                    supabase.auth.signOut({ scope: "local" }),
-                  ]);
+                  void supabase.auth.signOut({ scope: "local" });
                 }}
                 className="bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl border border-red-100 transition cursor-pointer whitespace-nowrap"
               >
@@ -2851,7 +2846,7 @@ export default function AdminDashboard() {
                           <button onClick={async () => {
                             try {
                               const result = await getEventQr(String(ev.id));
-                              if (result.error) return alert(result.error);
+                              if ("error" in result) return alert(result.error);
                               setActiveQrEvent({ ...ev, qrUrl: result.url });
                             } catch {
                               alert("Không tải được mã QR. Vui lòng thử lại.");

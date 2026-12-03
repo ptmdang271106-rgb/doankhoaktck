@@ -37,8 +37,12 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
   if (folder.trim()) params.set("folder", folder.trim());
   const response = await fetch(`/api/media-storage?${params.toString()}`, { method: "POST", body });
   const result = await response.json().catch(() => null);
-  if (!response.ok || typeof result?.url !== "string") throw new Error(result?.error || "Không tải được tệp lên Media API.");
-  return result.url as string;
+  const thumbnailUrl = typeof result?.thumbnailUrl === "string" ? result.thumbnailUrl.trim() : "";
+  const streamUrl = typeof result?.streamUrl === "string" ? result.streamUrl.trim() : "";
+  const responseUrl = typeof result?.url === "string" ? result.url.trim() : "";
+  const displayUrl = isImageFile(file) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);
+  if (!response.ok || !displayUrl) throw new Error(result?.error || "Không tải được tệp lên Media API.");
+  return displayUrl;
 }
 
 export async function deleteMediaFile(url: string) {
