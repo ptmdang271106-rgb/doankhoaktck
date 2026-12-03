@@ -154,7 +154,7 @@ function HomeContent() {
                       </p>
                     </div>
                     <div className="text-[11px] text-gray-400 font-medium mt-2">
-                      {post.date} • Cổng thông tin Liên chi Hội Sinh viên Khoa Kỹ thuật Cơ khí
+                      {post.date} • Cổng thông tin Tuổi trẻ Khoa Kỹ thuật Cơ khí
                     </div>
                   </div>
                 </Link>
@@ -232,7 +232,7 @@ function HomeContent() {
             </div>
 
             <div className="mt-6 bg-[#006674] text-white p-4 rounded-xl text-center space-y-2">
-              <div className="text-xs font-bold uppercase tracking-wide">Cổng Dịch Vụ Sinh Viên</div>
+              <div className="text-xs font-bold uppercase tracking-wide">Cổng dịch vụ sinh viên</div>
               <p className="text-[11px] text-teal-100">Tra cứu kết quả rèn luyện & Điểm danh hoạt động bằng mã QR</p>
               <Link
                 href="/tra-cuu"
