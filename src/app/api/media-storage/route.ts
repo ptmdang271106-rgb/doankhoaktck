@@ -88,7 +88,10 @@ export async function POST(request: Request) {
     const mimeType = uploaded?.mimeType || uploaded?.data?.mimeType || uploaded?.file?.mimeType || uploaded?.data?.file?.mimeType;
     const rawThumbnailUrl = uploaded?.thumbnailUrl || uploaded?.data?.thumbnailUrl
       || uploaded?.file?.thumbnailUrl || uploaded?.data?.file?.thumbnailUrl;
-    const isImage = declaredMimeType.startsWith("image/")
+    // Media API chỉ trả thumbnailUrl cho ảnh; ưu tiên trường này ngay cả khi
+    // metadata MIME của một số file bị trống hoặc chưa xử lý xong.
+    const isImage = Boolean(rawThumbnailUrl)
+      || declaredMimeType.startsWith("image/")
       || (typeof mimeType === "string" && mimeType.startsWith("image/"));
     const thumbnailUrl = isImage
       ? normalizeMediaUrl(rawThumbnailUrl, apiBase)

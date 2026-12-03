@@ -7,10 +7,16 @@ import { supabase } from "@/lib/supabase";
 import DOMPurify from "dompurify";
 import Footer from "@/components/Footer";
 
+function preferredImageUrl(url: string) {
+  if (!url) return "";
+  return url.replace(/\/api\/v1\/(minhchung|avatar|file|web)\/stream\//i, "/api/v1/$1/thumbnail/");
+}
+
 export default function ChiTietTinTucPage() {
   const params = useParams();
   const id = params?.id as string;
   const [post, setPost] = useState<any>(null);
+  const [coverImageUrl, setCoverImageUrl] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -28,6 +34,7 @@ export default function ChiTietTinTucPage() {
         contentHtml: DOMPurify.sanitize(found?.content_html || found?.contentHtml || "", { USE_PROFILES: { html: true } }),
         content: found?.content || "Nội dung chi tiết đang được Ban biên tập cập nhật...",
       });
+      setCoverImageUrl(preferredImageUrl(found?.cover_image ?? found?.coverImage ?? ""));
     }
     loadPost();
     return () => controller.abort();
@@ -57,7 +64,12 @@ export default function ChiTietTinTucPage() {
 
         {post.coverImage && (
           <div className="w-full aspect-video rounded-2xl overflow-hidden shadow-sm mb-8 bg-slate-900">
-            <img src={post.coverImage} alt={post.title} className="w-full h-full object-cover" />
+            <img
+              src={coverImageUrl || post.coverImage}
+              alt={post.title}
+              onError={() => setCoverImageUrl(post.coverImage)}
+              className="w-full h-full object-cover"
+            />
           </div>
         )}
 
