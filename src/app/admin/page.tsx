@@ -178,6 +178,7 @@ export default function AdminDashboard() {
   const [officerUser, setOfficerUser] = useState("");
   const [officerName, setOfficerName] = useState("");
   const [officerClass, setOfficerClass] = useState("");
+  const [officerType, setOfficerType] = useState<"branch" | "editor">("branch");
   const [officerPass, setOfficerPass] = useState("");
 
   // State học kỳ
@@ -293,7 +294,7 @@ export default function AdminDashboard() {
     if (previewUrls.current.delete(url)) URL.revokeObjectURL(url);
   }
 
-  async function pickImage(input: HTMLInputElement, onPick: (url: string) => void) {
+  async function pickImage(input: HTMLInputElement, onPick: (url: string) => void, preferStream = false) {
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
@@ -303,7 +304,7 @@ export default function AdminDashboard() {
     }
     setImageUploadStatus("uploading");
     try {
-      const url = await uploadMediaFile(file, "file", "website/content");
+      const url = await uploadMediaFile(file, "file", "website/content", preferStream);
       onPick(url);
       setImageUploadStatus("success");
     } catch (error) {
@@ -330,7 +331,7 @@ export default function AdminDashboard() {
       } else {
         editor.appendChild(image);
       }
-    });
+    }, true);
   }
 
   async function publishImage(src: string) {
@@ -492,6 +493,13 @@ export default function AdminDashboard() {
     const user = JSON.parse(userStr);
     if (user.role === "branch_admin") {
       router.replace("/admin/chi-doan");
+      return;
+    }
+    if (user.role === "content_editor") {
+      setCurrentUser(user);
+      setActiveTab("posts");
+      setAuthChecked(true);
+      fetchAllData();
       return;
     }
     if (user.role !== "super_admin" && user.role !== "admin") {
@@ -664,14 +672,14 @@ export default function AdminDashboard() {
 
   const handleCreateOfficer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!officerUser.trim() || !officerPass.trim() || !officerName.trim() || !officerClass.trim()) {
+    if (!officerUser.trim() || !officerPass.trim() || !officerName.trim() || (officerType === "branch" && !officerClass.trim())) {
       return alert("Vui lòng điền đầy đủ thông tin cán bộ và chọn lớp quản lý!");
     }
 
     const newOfficer = {
       username: officerUser.trim().toLowerCase(),
       full_name: officerName.trim(),
-      branch_class: officerClass.trim(),
+      branch_class: officerType === "editor" ? "__BAN_BIEN_TAP__" : officerClass.trim(),
       password: officerPass.trim(),
     };
 
@@ -684,6 +692,7 @@ export default function AdminDashboard() {
       setOfficerUser("");
       setOfficerName("");
       setOfficerClass("");
+      setOfficerType("branch");
       setOfficerPass("");
     }
   };
@@ -1004,18 +1013,25 @@ export default function AdminDashboard() {
           return;
         }
 
-        const existingMssv = new Set(students.map((student) => String(student.mssv).toUpperCase()));
-        const updated = imported.filter((student) => existingMssv.has(student.mssv)).length;
-        const created = imported.length - updated;
-        const { error } = await supabase.from("students").upsert(imported, { onConflict: "mssv" });
-        if (error) throw new Error("Lỗi lưu dữ liệu: " + error.message);
+        const shouldReplace = window.confirm(
+          `File có ${imported.length} sinh viên hợp lệ. Nhấn OK để XÓA TOÀN BỘ danh sách hiện tại và thay bằng file này.`,
+        );
+        if (!shouldReplace) {
+          setAdminNotice({ type: "success", title: "Đã hủy nhập file", message: "Danh sách sinh viên hiện tại được giữ nguyên." });
+          return;
+        }
 
-        const report = { total: dataRows.length, success: imported.length, created, updated, errors };
+        const { error: deleteError } = await supabase.from("students").delete().not("mssv", "is", null);
+        if (deleteError) throw new Error("Lỗi xóa danh sách cũ: " + deleteError.message);
+        const { error } = await supabase.from("students").insert(imported);
+        if (error) throw new Error("Lỗi lưu danh sách mới: " + error.message);
+
+        const report = { total: dataRows.length, success: imported.length, created: imported.length, updated: 0, errors };
         setStudentImportReport(report);
         setAdminNotice({
           type: "success",
           title: "Nhập danh sách thành công",
-          message: `${report.success}/${report.total} sinh viên đã được xử lý • ${report.created} thêm mới • ${report.updated} cập nhật${report.errors.length ? ` • ${report.errors.length} dòng lỗi` : " • Không có lỗi"}`,
+          message: `${report.success}/${report.total} sinh viên mới đã thay thế toàn bộ danh sách cũ${report.errors.length ? ` • ${report.errors.length} dòng lỗi` : " • Không có lỗi"}`,
         });
         await fetchAllData();
       } catch (error) {
@@ -1344,6 +1360,16 @@ export default function AdminDashboard() {
     document.execCommand(cmd, false, value);
   };
 
+  const insertPostLink = () => {
+    const url = window.prompt("Dán đường dẫn liên kết:", "https://");
+    if (!url || !/^https?:\/\//i.test(url.trim())) return;
+    formatText("createLink", url.trim());
+  };
+
+  const formatPostBlock = (tag: "h2" | "h3" | "p" | "blockquote") => {
+    formatText("formatBlock", tag);
+  };
+
   const handleAddPost = async () => {
     const contentHtml = await publishEditorImages(editorRef.current);
     const coverUrl = await publishImage(postCoverImage);
@@ -1504,7 +1530,7 @@ export default function AdminDashboard() {
         )}
 
         {/* MENU DỌC: Ngăn kéo dọc bên trái trên mobile (nút 3 gạch), sidebar gọn cố định trên PC */}
-        <nav
+        <nav data-content-editor={currentUser?.role === "content_editor" ? "true" : "false"}
           inert={savingContent}
           aria-label="Menu quản trị"
           className={`${
@@ -1514,6 +1540,7 @@ export default function AdminDashboard() {
           } lg:static lg:z-20 lg:flex lg:w-auto lg:rounded-2xl lg:border lg:border-slate-200 lg:bg-white lg:p-2 lg:shadow-sm lg:sticky lg:top-3 flex-col gap-1`}
         >
           <div className="lg:hidden flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100">
+          <style>{`[data-content-editor="true"] > button:not(:nth-of-type(8)) { display: none; }`}</style>
             <span className="text-xs font-black text-[#004A52] uppercase">Menu quản trị</span>
             <button
               type="button"
@@ -2351,9 +2378,17 @@ export default function AdminDashboard() {
                   <input type="text" required value={officerName} onChange={(e) => setOfficerName(e.target.value)} placeholder="VD: Nguyễn Văn A (Bí thư)" className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52]" />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Gán lớp / Chi đoàn quản lý *</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Loại tài khoản *</label>
+                  <select value={officerType} onChange={(e) => setOfficerType(e.target.value as "branch" | "editor")} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52] bg-white">
+                    <option value="branch">Cán bộ BCH Chi đoàn</option>
+                    <option value="editor">Ban biên tập (chỉ đăng bài viết)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Gán lớp / Chi đoàn quản lý {officerType === "branch" ? "*" : "(không áp dụng)"}</label>
                   <select
-                    required
+                    required={officerType === "branch"}
+                    disabled={officerType === "editor"}
                     value={officerClass}
                     onChange={(e) => setOfficerClass(e.target.value)}
                     className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52] bg-white"
@@ -2363,14 +2398,14 @@ export default function AdminDashboard() {
                       <option key={name} value={name}>{name}</option>
                     ))}
                   </select>
-                  <p className="text-[11px] text-slate-400 mt-1">Cán bộ này chỉ thấy và chấm điểm rèn luyện cho sinh viên thuộc lớp được chọn.</p>
+                  <p className="text-[11px] text-slate-400 mt-1">{officerType === "editor" ? "Tài khoản không gắn với chi đoàn, chỉ quản lý bài viết." : "Cán bộ này chỉ thấy và chấm điểm rèn luyện cho sinh viên thuộc lớp được chọn."}</p>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Mật khẩu cấp *</label>
                   <input type="password" required value={officerPass} onChange={(e) => setOfficerPass(e.target.value)} placeholder="Mật khẩu cán bộ" className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52]" />
                 </div>
                 <button type="submit" className="w-full bg-[#004A52] hover:bg-[#00343a] text-white font-bold py-2.5 rounded-xl transition text-xs uppercase shadow">
-                  Cấp tài khoản Cán bộ Chi đoàn
+                  {officerType === "editor" ? "Cấp tài khoản Ban biên tập" : "Cấp tài khoản Cán bộ Chi đoàn"}
                 </button>
               </form>
             </div>
@@ -2397,6 +2432,7 @@ export default function AdminDashboard() {
                           <td className="p-2.5 font-bold text-[#007A87]">{off.username}</td>
                           <td className="p-2.5 font-medium text-slate-800">{off.full_name}</td>
                           <td className="p-2.5 text-slate-600">
+                            {off.branch_class === "__BAN_BIEN_TAP__" ? <span className="rounded-lg bg-purple-50 px-2 py-1 font-bold text-purple-700">Ban biên tập</span> :
                             <select
                               aria-label={`Lớp quản lý của ${off.full_name}`}
                               value={off.branch_class || ""}
@@ -2409,7 +2445,7 @@ export default function AdminDashboard() {
                               {classNames.map((name) => (
                                 <option key={name} value={name}>{name}</option>
                               ))}
-                            </select>
+                            </select>}
                           </td>
                           <td className="p-2.5 font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded inline-block my-1">{off.password}</td>
                           <td className="p-2.5 text-center">
@@ -2886,7 +2922,7 @@ export default function AdminDashboard() {
         {activeTab === "posts" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* CỘT TRÁI: FORM ĐĂNG / SỬA BÀI VIẾT */}
-            <div id="post-form-section" className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div id="post-form-section" className="lg:col-span-7 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div>
                   <h2 className="text-base font-bold text-[#004A52]">
@@ -2978,8 +3014,19 @@ export default function AdminDashboard() {
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Nội dung chi tiết</label>
                   <div className="flex flex-wrap items-center gap-1.5 p-2 bg-slate-50 border border-slate-300 rounded-t-xl text-xs font-bold">
-                    <button type="button" onClick={() => formatText("bold")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md font-black hover:bg-slate-100">B</button>
-                    <button type="button" onClick={() => formatText("italic")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md italic hover:bg-slate-100">I</button>
+                    <select onChange={(e) => { if (e.target.value) formatPostBlock(e.target.value as "h2" | "h3" | "p" | "blockquote"); e.currentTarget.value = ""; }} defaultValue="" className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs font-bold text-slate-700" aria-label="Kiểu đoạn văn">
+                      <option value="">Kiểu chữ</option>
+                      <option value="h2">Tiêu đề lớn</option>
+                      <option value="h3">Tiêu đề phụ</option>
+                      <option value="p">Đoạn văn</option>
+                      <option value="blockquote">Trích dẫn</option>
+                    </select>
+                    <button type="button" title="In đậm" onClick={() => formatText("bold")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md font-black hover:bg-slate-100">B</button>
+                    <button type="button" title="In nghiêng" onClick={() => formatText("italic")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md italic hover:bg-slate-100">I</button>
+                    <button type="button" title="Danh sách" onClick={() => formatText("insertUnorderedList")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md hover:bg-slate-100">☷</button>
+                    <button type="button" title="Danh sách đánh số" onClick={() => formatText("insertOrderedList")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md hover:bg-slate-100">1.</button>
+                    <button type="button" title="Căn giữa" onClick={() => formatText("justifyCenter")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md hover:bg-slate-100">≡</button>
+                    <button type="button" title="Chèn liên kết" onClick={insertPostLink} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md text-[#007A87] hover:bg-slate-100">🔗</button>
                     <label className={`px-2.5 py-1 bg-orange-50 text-[#EE6425] border border-orange-200 rounded-md hover:bg-orange-100 ${imageUploadStatus === "uploading" ? "pointer-events-none opacity-60" : "cursor-pointer"}`}>
                       {imageUploadStatus === "uploading" ? "Đang tải ảnh lên Media..." : "Chèn hình vào nội dung"}
                       <input type="file" accept="image/*" onChange={(e) => insertImage(e.currentTarget, editorRef.current)} className="hidden" />
@@ -2988,7 +3035,8 @@ export default function AdminDashboard() {
                   <div
                     ref={editorRef}
                     contentEditable
-                    className="w-full min-h-[160px] max-h-[350px] overflow-y-auto border border-t-0 border-slate-300 rounded-b-xl p-4 text-sm outline-none bg-white focus:ring-1 focus:ring-[#EE6425]"
+                    data-placeholder="Bắt đầu viết nội dung bài báo... Bạn có thể tạo tiêu đề phụ, đoạn văn, danh sách, trích dẫn và chèn ảnh."
+                    className="w-full min-h-[220px] max-h-[420px] overflow-y-auto border border-t-0 border-slate-300 rounded-b-xl p-3 text-sm outline-none bg-white focus:ring-1 focus:ring-[#EE6425] [&_img]:my-2 [&_img]:max-h-72 [&_img]:w-auto [&_img]:object-contain"
                   ></div>
                 </div>
 
@@ -3013,7 +3061,7 @@ export default function AdminDashboard() {
             </div>
 
             {/* CỘT PHẢI: BỘ LỌC VÀ DANH SÁCH BÀI VIẾT ĐÃ XUẤT BẢN */}
-            <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div className="lg:col-span-5 lg:col-start-8 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
                 <div>
                   <h2 className="text-base font-bold text-[#004A52]">

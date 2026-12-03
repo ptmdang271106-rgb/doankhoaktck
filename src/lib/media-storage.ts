@@ -8,9 +8,21 @@ function isImageFile(file: File) {
   return file.type.toLowerCase().startsWith("image/") || IMAGE_EXTENSION.test(file.name);
 }
 
-function improveThumbnailUrl(url: string) {
-  // Google thumbnail nhỏ bị mờ ở ảnh bìa lớn; yêu cầu bản xem trước tối đa 4096px.
-  return url.replace(/=w\d+(?:-h\d+)?(?:[&#].*)?$/i, "=w4096");
+function normalizeMediaUrl(value: string, apiBase: string) {
+  if (!value) return "";
+  try {
+    const parsed = new URL(value, `${apiBase}/`);
+    // API self-host có thể trả localhost trong streamUrl; thay bằng host công khai.
+    if (["localhost", "127.0.0.1"].includes(parsed.hostname)) {
+      const base = new URL(apiBase);
+      parsed.protocol = base.protocol;
+      parsed.hostname = base.hostname;
+      parsed.port = base.port;
+    }
+    return parsed.toString();
+  } catch {
+    return value;
+  }
 }
 
 function resolveStorageGroup(file: File, requestedGroup: MediaStorageGroup): MediaStorageGroup {
@@ -39,7 +51,7 @@ async function prepareImageForUpload(file: File) {
   return file;
 }
 
-export async function uploadMediaFile(file: File, group: MediaStorageGroup, folder = "") {
+export async function uploadMediaFile(file: File, group: MediaStorageGroup, folder = "", preferStream = false) {
   const preparedFile = await prepareImageForUpload(file);
   const storageGroup = resolveStorageGroup(preparedFile, group);
   const apiBase = (process.env.NEXT_PUBLIC_MEDIA_STORAGE_API_URL || "https://media.khanhduy.id.vn").replace(/\/$/, "");
@@ -71,12 +83,12 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
     body,
   });
   const result = await response.json().catch(() => null);
-  const thumbnailUrl = typeof result?.thumbnailUrl === "string"
-    ? improveThumbnailUrl(result.thumbnailUrl.trim())
-    : "";
-  const streamUrl = typeof result?.streamUrl === "string" ? result.streamUrl.trim() : "";
-  const responseUrl = typeof result?.url === "string" ? result.url.trim() : "";
-  const displayUrl = isImageFile(preparedFile) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);
+  const thumbnailUrl = typeof result?.thumbnailUrl === "string" ? normalizeMediaUrl(result.thumbnailUrl.trim(), apiBase) : "";
+  const streamUrl = typeof result?.streamUrl === "string" ? normalizeMediaUrl(result.streamUrl.trim(), apiBase) : "";
+  const responseUrl = typeof result?.url === "string" ? normalizeMediaUrl(result.url.trim(), apiBase) : "";
+  const displayUrl = preferStream
+    ? (streamUrl || thumbnailUrl || responseUrl)
+    : isImageFile(preparedFile) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);
   if (!response.ok || !displayUrl) throw new Error(result?.error || "Không tải được tệp lên Media API.");
   return displayUrl;
 }

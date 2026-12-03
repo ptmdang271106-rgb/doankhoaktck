@@ -59,7 +59,9 @@ export async function loginWithPassword(username: string, password: string, role
       if (!data) return { error: "Tài khoản hoặc mật khẩu Quản trị viên / Cán bộ không chính xác." };
       user = {
         username: data.username, mssv: data.username.toUpperCase(),
-        fullName: data.full_name, studentClass: data.branch_class, role: "branch_admin",
+        fullName: data.full_name,
+        studentClass: data.branch_class === "__BAN_BIEN_TAP__" ? "Ban biên tập" : data.branch_class,
+        role: data.branch_class === "__BAN_BIEN_TAP__" ? "content_editor" : "branch_admin",
       };
     }
     await startUploadSession();

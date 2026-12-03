@@ -263,7 +263,7 @@ export default function Navbar() {
             <div className="flex items-center gap-1.5 lg:hidden">
               <Link
                 href="/tra-cuu"
-                className="inline-flex h-9 items-center justify-center rounded-lg bg-[#007A87] px-2 text-[10px] font-extrabold text-white shadow-sm transition hover:bg-[#00606B]"
+                className="inline-flex h-9 min-w-[38px] shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-[#007A87] px-2 text-[10px] font-extrabold text-white shadow-sm transition hover:bg-[#00606B]"
               >
                 ĐRL
               </Link>

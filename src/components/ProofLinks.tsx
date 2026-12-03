@@ -18,7 +18,7 @@ export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (ur
 
   useEffect(() => {
     const unknownDriveUrls = urls.filter((url) =>
-      /\/api\/v1\/minhchung\/(?:stream|thumbnail)(?:\/|\?)/.test(url)
+      /(?:\/api\/v1\/(?:minhchung|avatar|file|web)\/(?:stream|thumbnail)(?:\/|\?)|lh3\.googleusercontent\.com\/)/i.test(url)
       && !/\.(?:jpe?g|jfif|png|webp|gif|avif|heic|heif|bmp|tiff?|ico|svg)(?:[?#]|$)/i.test(url),
     );
     if (!unknownDriveUrls.length) return;
@@ -41,7 +41,10 @@ export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (ur
     <div className="my-1 flex flex-wrap items-center gap-2">
       {urls.map((url, index) => {
         const label = `Minh chứng ${index + 1}`;
-        const isImage = /\.(?:jpe?g|jfif|png|webp|gif|avif|heic|heif|bmp|tiff?|ico|svg)(?:[?#]|$)/i.test(url) || detectedImages.has(url);
+        const isImage = /\.(?:jpe?g|jfif|png|webp|gif|avif|heic|heif|bmp|tiff?|ico|svg)(?:[?#]|$)/i.test(url)
+          || /lh3\.googleusercontent\.com\//i.test(url)
+          || /\/api\/v1\/(?:minhchung|avatar|file|web)\/(?:stream|thumbnail)(?:\/|\?)/i.test(url)
+          || detectedImages.has(url);
         if (!isImage) {
           return <span key={url} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1">
             <a href={url} target="_blank" rel="noreferrer" className="text-xs font-bold text-blue-600 hover:underline">Xem tệp {index + 1}</a>
@@ -81,7 +84,13 @@ export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (ur
             <button type="button" onClick={() => dialog.current?.close()} className="rounded px-3 py-2 text-teal-800 hover:bg-slate-100">Đóng</button>
           </div>
           {failed ? <p role="alert">Không thể hiển thị ảnh này.</p> :
-            <img src={selected.url.replace(/^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(?=v\d+\/)/, "$1f_auto/")} alt={selected.label} onError={() => setFailed(true)} className="mx-auto max-h-[78dvh] max-w-full object-contain" />}
+            <img src={selectedImageUrl.replace(/^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(?=v\d+\/)/, "$1f_auto/")} alt={selected.label} onError={() => {
+              const fallback = selectedImageUrl
+                .replace(/\/api\/v1\/(minhchung|avatar|file|web)\/thumbnail\//i, "/api/v1/$1/stream/")
+                .replace(/=w\d+(?:-h\d+)?(?:[&#].*)?$/i, "");
+              if (fallback && fallback !== selectedImageUrl) setSelectedImageUrl(fallback);
+              else setFailed(true);
+            }} className="mx-auto max-h-[78dvh] max-w-full object-contain" />}
         </div>}
       </dialog>
     </div>
