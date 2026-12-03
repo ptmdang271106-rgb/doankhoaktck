@@ -15,6 +15,7 @@ import { getEventQr } from "@/app/image-upload";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
 import { endImageSession } from "@/app/dang-nhap/actions";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
+import type { ProofStorage } from "@/lib/proof-storage";
 
 const EVENT_CRITERIA_OPTIONS = [
   { code: "I.1", label: "I.1 Điểm TB học tập tích lũy thang 4", max: 5 },
@@ -106,7 +107,7 @@ export default function AdminDashboard() {
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<"students" | "officers" | "semesters" | "review" | "events" | "posts" | "about" | "banners" | "support">("students");
+  const [activeTab, setActiveTab] = useState<"students" | "officers" | "semesters" | "review" | "events" | "posts" | "about" | "banners" | "support" | "media">("students");
   
   const [students, setStudents] = useState<any[]>([]);
   const [officers, setOfficers] = useState<any[]>([]);
@@ -115,6 +116,8 @@ export default function AdminDashboard() {
   const [semesters, setSemesters] = useState<any[]>([]);
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
   const [supportFilter, setSupportFilter] = useState<"all" | SupportRequest["status"]>("all");
+  const [mediaStorage, setMediaStorage] = useState<ProofStorage>("cloudinary");
+  const [savingMediaStorage, setSavingMediaStorage] = useState(false);
 
   // State sinh viên
   const [studentInputMode, setStudentInputMode] = useState<"paste" | "manual" | "file">("paste");
@@ -127,10 +130,29 @@ export default function AdminDashboard() {
   const [manualPartyDate, setManualPartyDate] = useState("");
   const [manualSoDoan, setManualSoDoan] = useState("Chưa nộp");
   const [manualChuaKetNap, setManualChuaKetNap] = useState(false);
+  const [importingStudents, setImportingStudents] = useState(false);
+  const [studentImportReport, setStudentImportReport] = useState<{
+    total: number;
+    success: number;
+    created: number;
+    updated: number;
+    errors: string[];
+  } | null>(null);
+  const [adminNotice, setAdminNotice] = useState<{
+    type: "success" | "error";
+    title: string;
+    message: string;
+  } | null>(null);
 
   // State quản lý Giới thiệu (Đoàn khoa & Liên chi hội)
   const [aboutTargetKey, setAboutTargetKey] = useState("about_doankhoa");
   const aboutEditorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!adminNotice) return;
+    const timeout = window.setTimeout(() => setAdminNotice(null), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [adminNotice]);
 
   // State tài khoản cán bộ
   const [officerUser, setOfficerUser] = useState("");
@@ -341,6 +363,15 @@ export default function AdminDashboard() {
       .order("created_at", { ascending: false });
     if (supportData) setSupportRequests(supportData as SupportRequest[]);
 
+    const { data: mediaSetting } = await supabase
+      .from("site_settings")
+      .select("value")
+      .eq("key", "proof_storage_provider")
+      .maybeSingle();
+    if (mediaSetting?.value === "cloudinary" || mediaSetting?.value === "google-drive") {
+      setMediaStorage(mediaSetting.value);
+    }
+
     const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score");
     if (subData) {
       const map: Record<string, any> = {};
@@ -350,6 +381,26 @@ export default function AdminDashboard() {
       });
       setSubmissionsMap(map);
     }
+  };
+
+  const saveMediaStorage = async () => {
+    if (currentUser?.role !== "super_admin") return;
+    setSavingMediaStorage(true);
+    const { error } = await supabase.from("site_settings").upsert({
+      key: "proof_storage_provider",
+      value: mediaStorage,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "key" });
+    setSavingMediaStorage(false);
+    if (error) {
+      setAdminNotice({ type: "error", title: "Không lưu được cấu hình Media", message: error.message });
+      return;
+    }
+    setAdminNotice({
+      type: "success",
+      title: "Đã cập nhật nơi lưu minh chứng",
+      message: mediaStorage === "google-drive" ? "Tệp mới sẽ lưu tại Drive." : "Tệp mới sẽ lưu tại Cloudinary.",
+    });
   };
 
   const updateSupportStatus = async (id: number, status: SupportRequest["status"]) => {
@@ -847,20 +898,60 @@ export default function AdminDashboard() {
     e.target.value = "";
     if (!file) return;
 
+    setImportingStudents(true);
+    setStudentImportReport(null);
     const reader = new FileReader();
     reader.onload = async (event) => {
-      const text = event.target?.result as string;
-      if (!text) return;
-      const rows = text.split(/\r\n|\n/).filter((r) => r.trim() !== "");
-      const imported: any[] = [];
+      try {
+        const isExcelFile = /\.xlsx?$/i.test(file.name);
+        let rows: string[] = [];
 
-      for (const row of rows) {
-        const cols = studentColumns(row, enrollmentClass);
-        if (/^mssv\b/i.test(row.trim())) continue;
-        if (!cols[0] || !cols[1]) return alert("Không đọc được MSSV và họ tên ở dòng: " + row);
-        if (cols.length >= 2 && cols[0] && !cols[0].toLowerCase().includes("mssv")) {
+        if (isExcelFile) {
+          const result = event.target?.result;
+          if (!(result instanceof ArrayBuffer)) throw new Error("Không đọc được dữ liệu Excel.");
+          const XLSX = await import("xlsx");
+          const workbook = XLSX.read(result, { type: "array", cellDates: false });
+          const firstSheetName = workbook.SheetNames[0];
+          if (!firstSheetName) throw new Error("File Excel không có trang tính nào.");
+          const sheetRows = XLSX.utils.sheet_to_json<(string | number | boolean)[]>(workbook.Sheets[firstSheetName], {
+            header: 1,
+            raw: false,
+            defval: "",
+          });
+          rows = sheetRows
+            .map((cells) => cells.map((cell) => String(cell).trim()).join("\t"))
+            .filter((row) => row.trim() !== "");
+        } else {
+          const text = event.target?.result as string;
+          rows = text?.split(/\r\n|\n/).filter((row) => row.trim() !== "") || [];
+        }
+
+        if (!rows.length) throw new Error("File trống hoặc không đọc được nội dung.");
+        const dataRows = rows.filter((row) => !/^mssv\b/i.test(row.trim()));
+        const imported: any[] = [];
+        const errors: string[] = [];
+        const seenMssv = new Set<string>();
+
+        rows.forEach((row, index) => {
+          if (/^mssv\b/i.test(row.trim())) return;
+          const cols = studentColumns(row, enrollmentClass);
+          if (!cols[0] || !cols[1]) {
+            errors.push(`Dòng ${index + 1}: thiếu hoặc không đọc được MSSV, họ tên.`);
+            return;
+          }
+
           const mssv = cols[0].replace(/\s+/g, "").toUpperCase();
-          const full_name = cols[1];
+          const full_name = cols[1].normalize("NFC").replace(/\s+/g, " ").trim();
+          if (mssv.length < 4) {
+            errors.push(`Dòng ${index + 1}: MSSV "${mssv}" không hợp lệ.`);
+            return;
+          }
+          if (seenMssv.has(mssv)) {
+            errors.push(`Dòng ${index + 1}: MSSV ${mssv} bị trùng trong file.`);
+            return;
+          }
+          seenMssv.add(mssv);
+
           const password = mssv.slice(-3);
           const email = generateCtuetEmail(full_name, mssv);
           const hasBirthDate = /^\d{4}-\d{2}-\d{2}$/.test(cols[3] || "");
@@ -879,17 +970,50 @@ export default function AdminDashboard() {
             so_doan: cols[6 + offset] || "Đã nộp",
             chua_ket_nap_doan: cols[7 + offset] ? cols[7 + offset].toLowerCase() === "true" : false,
           });
-        }
-      }
+        });
 
-      if (imported.length > 0) {
+        if (!imported.length) {
+          setStudentImportReport({ total: dataRows.length, success: 0, created: 0, updated: 0, errors });
+          setAdminNotice({
+            type: "error",
+            title: "Không thể nhập danh sách",
+            message: `Không có sinh viên hợp lệ. Phát hiện ${errors.length} dòng lỗi.`,
+          });
+          return;
+        }
+
+        const existingMssv = new Set(students.map((student) => String(student.mssv).toUpperCase()));
+        const updated = imported.filter((student) => existingMssv.has(student.mssv)).length;
+        const created = imported.length - updated;
         const { error } = await supabase.from("students").upsert(imported, { onConflict: "mssv" });
-        if (error) return alert("Lỗi lưu danh sách: " + error.message);
-        alert(`Đã nạp thành công ${imported.length} sinh viên.`);
-        fetchAllData();
+        if (error) throw new Error("Lỗi lưu dữ liệu: " + error.message);
+
+        const report = { total: dataRows.length, success: imported.length, created, updated, errors };
+        setStudentImportReport(report);
+        setAdminNotice({
+          type: "success",
+          title: "Nhập danh sách thành công",
+          message: `${report.success}/${report.total} sinh viên đã được xử lý • ${report.created} thêm mới • ${report.updated} cập nhật${report.errors.length ? ` • ${report.errors.length} dòng lỗi` : " • Không có lỗi"}`,
+        });
+        await fetchAllData();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Không thể xử lý file.";
+        setStudentImportReport({ total: 0, success: 0, created: 0, updated: 0, errors: [message] });
+        setAdminNotice({ type: "error", title: "Nhập file thất bại", message });
+      } finally {
+        setImportingStudents(false);
       }
     };
-    reader.readAsText(file);
+    reader.onerror = () => {
+      setImportingStudents(false);
+      setStudentImportReport({ total: 0, success: 0, created: 0, updated: 0, errors: ["Không thể đọc file đã chọn."] });
+      setAdminNotice({ type: "error", title: "Không đọc được file", message: "Vui lòng kiểm tra định dạng hoặc chọn lại file khác." });
+    };
+    if (/\.xlsx?$/i.test(file.name)) {
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.readAsText(file);
+    }
   };
 
   const handleDownloadSampleTemplate = () => {
@@ -1298,6 +1422,17 @@ export default function AdminDashboard() {
             </button>
           )}
 
+          {currentUser?.role === "super_admin" && (
+            <button
+              onClick={() => { setActiveTab("media"); setIsMobileNavOpen(false); }}
+              className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
+                activeTab === "media" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              Media
+            </button>
+          )}
+
           <button
             onClick={() => { setActiveTab("semesters"); setIsMobileNavOpen(false); }}
             className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
@@ -1458,8 +1593,29 @@ export default function AdminDashboard() {
 
               {studentInputMode === "file" && (
                 <div className="space-y-3 p-4 bg-slate-50 border border-dashed border-slate-300 rounded-2xl text-center">
-                  <p className="text-xs font-bold text-slate-700">Chọn file .csv hoặc .txt. Sinh viên trùng MSSV sẽ tự động được cập nhật theo danh sách mới của lớp {enrollmentClass}.</p>
-                  <input type="file" accept=".csv, .txt" onChange={handleFileUpload} className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#EE6425] file:text-white cursor-pointer" />
+                  <p className="text-xs font-bold text-slate-700">Chọn file Excel (.xlsx, .xls), CSV hoặc TXT. Hệ thống đọc trang tính đầu tiên; sinh viên trùng MSSV sẽ được cập nhật vào lớp {enrollmentClass}.</p>
+                  <input disabled={importingStudents} type="file" accept=".xlsx,.xls,.csv,.txt" onChange={handleFileUpload} className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#EE6425] file:text-white cursor-pointer disabled:opacity-50" />
+                  {importingStudents && <p className="text-xs font-bold text-[#007A87]">Đang đọc và nhập danh sách...</p>}
+                  {studentImportReport && !importingStudents && (
+                    <div className={`rounded-xl border p-3 text-left text-[11px] ${studentImportReport.success > 0 ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-700"}`}>
+                      <div className="font-black uppercase">Kết quả nhập file</div>
+                      <div className="mt-1 grid grid-cols-2 gap-1">
+                        <span>Tổng số dòng: <strong>{studentImportReport.total}</strong></span>
+                        <span>Thành công: <strong>{studentImportReport.success}</strong></span>
+                        <span>Thêm mới: <strong>{studentImportReport.created}</strong></span>
+                        <span>Cập nhật: <strong>{studentImportReport.updated}</strong></span>
+                        <span>Bỏ qua/lỗi: <strong>{studentImportReport.errors.length}</strong></span>
+                      </div>
+                      {studentImportReport.errors.length > 0 && (
+                        <details className="mt-2">
+                          <summary className="cursor-pointer font-bold">Xem chi tiết lỗi</summary>
+                          <ul className="mt-1 list-disc space-y-1 pl-4">
+                            {studentImportReport.errors.map((error, index) => <li key={`${error}-${index}`}>{error}</li>)}
+                          </ul>
+                        </details>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               </fieldset>
@@ -1884,6 +2040,50 @@ export default function AdminDashboard() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* MEDIA: chỉ Admin Tối Cao được cấu hình */}
+        {activeTab === "media" && currentUser?.role === "super_admin" && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+            <div className="max-w-3xl">
+              <span className="rounded-full bg-teal-50 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[#007A87]">Media</span>
+              <h2 className="mt-3 text-xl font-black text-[#004A52]">Nơi lưu trữ minh chứng mặc định</h2>
+              <p className="mt-2 text-xs leading-5 text-slate-500">Cấu hình này áp dụng cho toàn bộ tệp minh chứng sinh viên tải lên sau thời điểm lưu. Các tệp cũ vẫn giữ nguyên tại kho hiện tại.</p>
+
+              <div className="mt-6 grid gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setMediaStorage("google-drive")}
+                  className={`rounded-2xl border p-5 text-left transition ${mediaStorage === "google-drive" ? "border-[#007A87] bg-teal-50 ring-2 ring-teal-100" : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"}`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <strong className="text-sm text-[#004A52]">Drive</strong>
+                    <span className={`h-4 w-4 rounded-full border-4 ${mediaStorage === "google-drive" ? "border-[#007A87] bg-white" : "border-slate-300"}`} />
+                  </div>
+                  <p className="mt-2 text-xs leading-5 text-slate-500">Google Drive Storage API v1, nhóm lưu trữ minh chứng.</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMediaStorage("cloudinary")}
+                  className={`rounded-2xl border p-5 text-left transition ${mediaStorage === "cloudinary" ? "border-[#EE6425] bg-orange-50 ring-2 ring-orange-100" : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"}`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <strong className="text-sm text-[#004A52]">Cloudinary</strong>
+                    <span className={`h-4 w-4 rounded-full border-4 ${mediaStorage === "cloudinary" ? "border-[#EE6425] bg-white" : "border-slate-300"}`} />
+                  </div>
+                  <p className="mt-2 text-xs leading-5 text-slate-500">Kho ảnh và PDF Cloudinary hiện có của hệ thống.</p>
+                </button>
+              </div>
+
+              <div className="mt-5 flex flex-col gap-3 rounded-xl bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-slate-600">Đang chọn: <strong className="text-[#004A52]">{mediaStorage === "google-drive" ? "Drive" : "Cloudinary"}</strong></p>
+                <button type="button" disabled={savingMediaStorage} onClick={saveMediaStorage} className="rounded-xl bg-[#EE6425] px-5 py-2.5 text-xs font-black text-white shadow transition hover:bg-[#d85216] disabled:opacity-50">
+                  {savingMediaStorage ? "Đang lưu..." : "Lưu cấu hình Media"}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -3129,6 +3329,44 @@ export default function AdminDashboard() {
         </div>
 
       </div>
+
+      {adminNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed right-3 top-3 z-[70] w-[calc(100%-1.5rem)] max-w-md sm:right-5 sm:top-5"
+        >
+          <div className={`overflow-hidden rounded-2xl border bg-white shadow-2xl ${adminNotice.type === "success" ? "border-emerald-200" : "border-red-200"}`}>
+            <div className="flex items-start gap-3 p-4">
+              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${adminNotice.type === "success" ? "bg-emerald-100 text-emerald-600" : "bg-red-100 text-red-600"}`}>
+                {adminNotice.type === "success" ? (
+                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="m5 12 4 4L19 6" />
+                  </svg>
+                ) : (
+                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                    <path strokeLinecap="round" d="M12 8v5m0 3h.01" />
+                    <circle cx="12" cy="12" r="9" />
+                  </svg>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className={`text-sm font-black ${adminNotice.type === "success" ? "text-emerald-800" : "text-red-800"}`}>{adminNotice.title}</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-600">{adminNotice.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminNotice(null)}
+                aria-label="Đóng thông báo"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                ×
+              </button>
+            </div>
+            <div className={`h-1 w-full ${adminNotice.type === "success" ? "bg-emerald-500" : "bg-red-500"}`} />
+          </div>
+        </div>
+      )}
 
       {activeQrEvent && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">

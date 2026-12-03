@@ -71,8 +71,9 @@ export default function SuKienHoatDongPage() {
   const loadData = async (user: any) => {
     // 1. Tải danh sách sự kiện từ Supabase
     const { data: evData } = await supabase.from("events").select("*").order("created_at", { ascending: false });
-    const evList = evData && evData.length > 0
-      ? evData.map(eventWithImages).map(event => ({
+    const publicEvents = evData?.filter((event) => !String(event.category || "").startsWith("Điểm danh Chi đoàn:"));
+    const evList = publicEvents && publicEvents.length > 0
+      ? publicEvents.map(eventWithImages).map(event => ({
           ...event,
           description_html: DOMPurify.sanitize(event.description_html || "", { USE_PROFILES: { html: true } }),
         }))

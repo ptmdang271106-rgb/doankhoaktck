@@ -9,18 +9,21 @@ import { storeRemoteImage, uploadProofFile } from "@/lib/cloudinary";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
 import Footer from "@/components/Footer";
+import { deleteProofFromStorage, ProofStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
 
-async function uploadProofFiles(files: File[]) {
+async function uploadProofFiles(files: File[], storage: ProofStorage, folder: string, onError?: (message: string) => void) {
   const urls: string[] = [];
   const errors: string[] = [];
   for (const file of files) {
     try {
-      urls.push(await uploadProofFile(file));
+      urls.push(storage === "google-drive"
+        ? await uploadProofToGoogleDrive(file, folder)
+        : await uploadProofFile(file));
     } catch (error) {
       errors.push(`${file.name}: ${error instanceof Error ? error.message : "Tải thất bại"}`);
     }
   }
-  if (errors.length) alert(errors.join("\n"));
+  if (errors.length) onError?.(errors.join("\n"));
   return urls.join("\n");
 }
 
@@ -172,15 +175,23 @@ export default function CongDRLPage() {
   const [proofCategory, setProofCategory] = useState(PROOF_CATEGORY_SECTIONS[0].items[0].label);
   const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].max);
   const [proofUrl, setProofUrl] = useState("");
+  const [proofStorage, setProofStorage] = useState<ProofStorage>("cloudinary");
   const [submittingProof, setSubmittingProof] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const selectedProofCriterion = PROOF_CATEGORY_SECTIONS
     .flatMap((section) => section.items)
     .find((item) => item.label === proofCategory) || PROOF_CATEGORY_SECTIONS[0].items[0];
+  const uploadedProofCount = proofUrls(proofUrl).filter((url) =>
+    /^https?:\/\/(?:res\.cloudinary\.com|media\.khanhduy\.id\.vn)\//i.test(url),
+  ).length;
 
   const [itemProofs, setItemProofs] = useState<{ [key: string]: string }>({});
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
   const [deletingProofId, setDeletingProofId] = useState<string | number | null>(null);
+  const [pendingProofToDelete, setPendingProofToDelete] = useState<string | null>(null);
+  const [deletingPendingProof, setDeletingPendingProof] = useState(false);
+  const [pendingSavedProof, setPendingSavedProof] = useState<any>(null);
+  const [notice, setNotice] = useState<{ type: "success" | "error"; title: string; message: string } | null>(null);
 
   // Sinh viên tự nhập trực tiếp số điểm đạt được
   const [scores, setScores] = useState<{ [key: string]: number }>({
@@ -202,6 +213,19 @@ export default function CongDRLPage() {
       }
     };
     fetchSemesters();
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
+
+  useEffect(() => {
+    supabase.from("site_settings").select("value").eq("key", "proof_storage_provider").maybeSingle()
+      .then(({ data }) => {
+        if (data?.value === "google-drive" || data?.value === "cloudinary") setProofStorage(data.value);
+      });
   }, []);
 
   const checkSemesterStatus = (sem: any) => {
@@ -292,10 +316,10 @@ export default function CongDRLPage() {
     if (!files.length) return;
     setUploadingFile(true);
     try {
-      const uploaded = await uploadProofFiles(files);
+      const uploaded = await uploadProofFiles(files, proofStorage, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
       setProofUrl(prev => combineProofs(prev, uploaded));
     } catch (error) {
-      alert(error instanceof Error ? error.message : "Lỗi tải minh chứng. Vui lòng thử lại.");
+      setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     } finally {
       setUploadingFile(false);
     }
@@ -308,7 +332,7 @@ export default function CongDRLPage() {
 
     setUploadingItemId(itemId);
     try {
-      const uploadedUrl = await uploadProofFiles(files);
+      const uploadedUrl = await uploadProofFiles(files, proofStorage, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
       if (!uploadedUrl) return;
       const record = {
         mssv: currentUser.mssv,
@@ -326,9 +350,9 @@ export default function CongDRLPage() {
       if (error) throw new Error(error.message);
       setProofs(prev => [record, ...prev]);
       setItemProofs(prev => ({ ...prev, [itemId]: combineProofs(prev[itemId], uploadedUrl) }));
-      alert("Nạp minh chứng thành công!");
+      setNotice({ type: "success", title: "Tải minh chứng thành công", message: "Tệp đã được lưu và ghi nhận vào tiêu chí đã chọn." });
     } catch (error) {
-      alert(error instanceof Error ? error.message : "Lỗi tải minh chứng. Vui lòng thử lại.");
+      setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     } finally {
       setUploadingItemId(null);
     }
@@ -341,11 +365,14 @@ export default function CongDRLPage() {
 
   const grandTotalScore = DRL_SECTIONS.reduce((total, sec) => total + getSectionScore(sec), 0);
 
-  const handleDeleteProof = async (proof: any) => {
-    if (!confirm(`Bạn có chắc chắn muốn xóa minh chứng "${proof.title}" không?`)) return;
+  const handleDeleteProof = (proof: any) => setPendingSavedProof(proof);
 
+  const confirmDeleteSavedProof = async () => {
+    const proof = pendingSavedProof;
+    if (!proof) return;
     setDeletingProofId(proof.id);
     try {
+      for (const url of proofUrls(proof.image)) await deleteProofFromStorage(url);
       const { error } = await supabase.from("proofs").delete().eq("id", proof.id);
       if (error) throw new Error(error.message);
 
@@ -357,14 +384,33 @@ export default function CongDRLPage() {
         setItemProofs((prev) => ({ ...prev, [itemId]: remainingUrls.join("\n") }));
       }
 
-      alert("Đã xóa minh chứng thành công!");
+      setPendingSavedProof(null);
+      setNotice({ type: "success", title: "Đã xóa minh chứng", message: "Tệp và dữ liệu minh chứng đã được xóa thành công." });
       if (currentUser?.mssv) {
         loadData(currentUser.mssv, selectedSemester);
       }
     } catch (err: any) {
-      alert("Lỗi khi xóa minh chứng: " + (err.message || "Không thể xóa"));
+      setNotice({ type: "error", title: "Không xóa được minh chứng", message: err.message || "Vui lòng thử lại." });
     } finally {
       setDeletingProofId(null);
+    }
+  };
+
+  const handleRemovePendingProof = async (url: string) => {
+    setPendingProofToDelete(url);
+  };
+
+  const confirmRemovePendingProof = async () => {
+    if (!pendingProofToDelete) return;
+    setDeletingPendingProof(true);
+    try {
+      await deleteProofFromStorage(pendingProofToDelete);
+      setProofUrl((current) => proofUrls(current).filter((item) => item !== pendingProofToDelete).join("\n"));
+      setPendingProofToDelete(null);
+    } catch (error) {
+      setNotice({ type: "error", title: "Không xóa được tệp", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
+    } finally {
+      setDeletingPendingProof(false);
     }
   };
 
@@ -373,7 +419,7 @@ export default function CongDRLPage() {
     if (!isSemesterOpen) return;
 
     if (!proofUrls(proofUrl).length || proofUrls(proofUrl).some(url => !/^https?:\/\//i.test(url))) {
-      alert("Vui lòng nhập một liên kết http hoặc https trên mỗi dòng.");
+      setNotice({ type: "error", title: "Liên kết chưa hợp lệ", message: "Vui lòng nhập một liên kết http hoặc https trên mỗi dòng." });
       return;
     }
     setSubmittingProof(true);
@@ -393,12 +439,12 @@ export default function CongDRLPage() {
 
       const { error } = await supabase.from("proofs").insert([newProof]);
       if (error) throw new Error(error.message);
-      alert("Nộp minh chứng thành công!");
+      setNotice({ type: "success", title: "Nộp minh chứng thành công", message: "Minh chứng đã được gửi đến BCH Chi đoàn để kiểm tra." });
       setProofTitle("");
       setProofUrl("");
       loadData(currentUser.mssv, selectedSemester);
     } catch (err: any) {
-      alert("Lỗi: " + err.message);
+      setNotice({ type: "error", title: "Không nộp được minh chứng", message: err.message || "Vui lòng thử lại." });
     }
     setSubmittingProof(false);
   };
@@ -426,15 +472,15 @@ export default function CongDRLPage() {
         .upsert([submission], { onConflict: "mssv,semester_id" });
 
       if (error) {
-        alert("Lỗi lưu phiếu ĐRL: " + error.message);
+        setNotice({ type: "error", title: "Không lưu được phiếu ĐRL", message: error.message });
         console.error(error);
       } else {
         setDrlStatus("Đã nộp");
-        alert("Nộp phiếu ĐRL thành công! BCH Chi đoàn sẽ sớm kiểm tra và duyệt điểm của bạn.");
+        setNotice({ type: "success", title: "Nộp phiếu ĐRL thành công", message: "BCH Chi đoàn sẽ sớm kiểm tra và duyệt điểm của bạn." });
         loadData(currentUser.mssv, selectedSemester);
       }
     } catch (err: any) {
-      alert("Lỗi hệ thống: " + err.message);
+      setNotice({ type: "error", title: "Lỗi hệ thống", message: err.message || "Vui lòng thử lại." });
     }
   };
 
@@ -571,6 +617,20 @@ export default function CongDRLPage() {
           </div>
         </div>
 
+        {isSemesterOpen && activeTab !== "result" && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-xs font-black uppercase text-[#004A52]">Nơi lưu trữ minh chứng</h2>
+                <p className="mt-0.5 text-[11px] text-slate-500">Nơi lưu được Admin Tối Cao thiết lập cho toàn hệ thống.</p>
+              </div>
+              <span className={`inline-flex rounded-xl border px-4 py-2.5 text-xs font-black ${proofStorage === "google-drive" ? "border-[#007A87] bg-teal-50 text-[#00636d]" : "border-[#EE6425] bg-orange-50 text-[#d85216]"}`}>
+                {proofStorage === "google-drive" ? "Drive" : "Cloudinary"}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* TAB 1 */}
         {activeTab === "proof" && (
           <div className="space-y-4 sm:space-y-6">
@@ -637,20 +697,27 @@ export default function CongDRLPage() {
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Link hình ảnh hoặc Tải file *</label>
                     <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        required
-                        value={proofUrl}
-                        onChange={(e) => setProofUrl(e.target.value)}
-                        placeholder="Dán link minh chứng hoặc tải tệp..."
-                        className="flex-1 h-9 border border-slate-300 rounded-xl px-3 text-xs outline-none focus:border-[#EE6425]"
-                      />
+                      {uploadedProofCount > 0 ? (
+                        <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-700">
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-[11px] text-white">✓</span>
+                          <span className="truncate">Đã tải {uploadedProofCount} tệp minh chứng</span>
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          required
+                          value={proofUrl}
+                          onChange={(e) => setProofUrl(e.target.value)}
+                          placeholder="Dán link minh chứng hoặc tải tệp..."
+                          className="flex-1 h-9 border border-slate-300 rounded-xl px-3 text-xs outline-none focus:border-[#EE6425]"
+                        />
+                      )}
                       <label className="cursor-pointer h-9 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold px-3 rounded-xl flex items-center justify-center transition flex-shrink-0 text-xs">
                         <span>{uploadingFile ? "Đang tải..." : "Tải tệp"}</span>
                         <input type="file" multiple disabled={uploadingFile || submittingProof} accept="image/*,.pdf" onChange={handleFileUploadTab1} className="hidden" />
                       </label>
                     </div>
-                    <ProofLinks value={proofUrl} />
+                    <ProofLinks value={proofUrl} onRemove={handleRemovePendingProof} />
                   </div>
 
                   <div className="md:col-span-2 pt-1">
@@ -980,6 +1047,81 @@ export default function CongDRLPage() {
         )}
 
       </div>
+
+      {notice && (
+        <div role="status" aria-live="polite" className="fixed right-3 top-3 z-[90] w-[calc(100%-1.5rem)] max-w-md sm:right-5 sm:top-5">
+          <div className={`overflow-hidden rounded-2xl border bg-white shadow-2xl ${notice.type === "success" ? "border-emerald-200" : "border-red-200"}`}>
+            <div className="flex items-start gap-3 p-4">
+              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${notice.type === "success" ? "bg-emerald-100 text-emerald-600" : "bg-red-100 text-red-600"}`}>
+                {notice.type === "success" ? (
+                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 12 4 4L19 6" /></svg>
+                ) : (
+                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path strokeLinecap="round" d="M12 8v5m0 3h.01" /><circle cx="12" cy="12" r="9" /></svg>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className={`text-sm font-black ${notice.type === "success" ? "text-emerald-800" : "text-red-800"}`}>{notice.title}</h3>
+                <p className="mt-1 whitespace-pre-line text-xs leading-5 text-slate-600">{notice.message}</p>
+              </div>
+              <button type="button" onClick={() => setNotice(null)} aria-label="Đóng thông báo" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700">×</button>
+            </div>
+            <div className={`h-1 ${notice.type === "success" ? "bg-emerald-500" : "bg-red-500"}`} />
+          </div>
+        </div>
+      )}
+
+      {(pendingProofToDelete || pendingSavedProof) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-proof-title"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !deletingPendingProof && !deletingProofId) {
+              setPendingProofToDelete(null);
+              setPendingSavedProof(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-[40rem] overflow-hidden rounded-2xl border-2 border-[#007A87]/20 bg-white shadow-2xl">
+            <div className="grid sm:min-h-[20rem] sm:grid-cols-[12rem_1fr]">
+              <div className="flex flex-col items-center justify-center bg-[#007A87] px-6 py-7 text-center text-white">
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F9C846] text-[#004A52] shadow-lg shadow-[#004A52]/20">
+                  <svg className="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16m-10 4v6m4-6v6m1-10V4H9v3m-2 0 1 14h8l1-14" />
+                  </svg>
+                </div>
+                <span className="mt-4 text-xs font-black uppercase tracking-[0.18em] text-[#F9C846]">Xác nhận thao tác</span>
+              </div>
+
+              <div className="flex flex-col justify-center p-6 sm:p-8">
+                <h2 id="delete-proof-title" className="text-xl font-black text-[#004A52]">Xóa tệp minh chứng?</h2>
+                <p className="mt-3 text-sm leading-6 text-slate-600">{pendingSavedProof ? `Minh chứng “${pendingSavedProof.title}” và tệp lưu trữ sẽ bị xóa.` : "Tệp sẽ bị xóa khỏi kho lưu trữ. Sau đó bạn có thể tải lên một tệp khác."}</p>
+
+                <div className="mt-7 grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={deletingPendingProof || Boolean(deletingProofId)}
+                  onClick={() => { setPendingProofToDelete(null); setPendingSavedProof(null); }}
+                  className="rounded-xl border border-[#007A87]/25 bg-white px-4 py-2.5 text-sm font-bold text-[#00636D] transition hover:bg-teal-50 disabled:opacity-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingPendingProof || Boolean(deletingProofId)}
+                  onClick={pendingSavedProof ? confirmDeleteSavedProof : confirmRemovePendingProof}
+                  className="rounded-xl bg-[#F9C846] px-4 py-2.5 text-sm font-black text-[#004A52] shadow-sm transition hover:bg-[#EAB52D] disabled:cursor-wait disabled:opacity-60"
+                >
+                  {(deletingPendingProof || deletingProofId) ? "Đang xóa..." : "Xóa tệp"}
+                </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <Footer />
     </div>
   );

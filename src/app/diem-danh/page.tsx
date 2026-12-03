@@ -66,15 +66,25 @@ export default function DiemDanhPage() {
       return setErrorMsg("Mã QR không hợp lệ hoặc sự kiện chưa được mở trên hệ thống!");
     }
 
-    // 2. Kiểm tra danh sách đăng ký trên Supabase
-    const { data: regList } = await supabase
-      .from("registrations")
-      .select("*")
-      .eq("mssv", currentUser.mssv)
-      .eq("event_title", matchedEvent.title);
+    const branchCategoryPrefix = "Điểm danh Chi đoàn:";
+    const branchTargetClass = String(matchedEvent.category || "").startsWith(branchCategoryPrefix)
+      ? String(matchedEvent.category).slice(branchCategoryPrefix.length).trim()
+      : "";
+    if (branchTargetClass && branchTargetClass !== String(currentUser.studentClass || "").trim()) {
+      return setErrorMsg(`Sự kiện điểm danh này chỉ dành cho lớp ${branchTargetClass}.`);
+    }
 
-    if (!regList || regList.length === 0) {
-      return setErrorMsg(`Bạn chưa đăng ký tham gia sự kiện "${matchedEvent.title}"!`);
+    // 2. Kiểm tra danh sách đăng ký trên Supabase
+    if (!branchTargetClass) {
+      const { data: regList } = await supabase
+        .from("registrations")
+        .select("*")
+        .eq("mssv", currentUser.mssv)
+        .eq("event_title", matchedEvent.title);
+
+      if (!regList || regList.length === 0) {
+        return setErrorMsg(`Bạn chưa đăng ký tham gia sự kiện "${matchedEvent.title}"!`);
+      }
     }
 
     // 3. Kiểm tra GPS
@@ -89,11 +99,11 @@ export default function DiemDanhPage() {
     }
 
     // 4. Kiểm tra xem đã điểm danh chưa
-    const { data: existingProof } = await supabase
-      .from("proofs")
-      .select("*")
-      .eq("mssv", currentUser.mssv)
-      .ilike("title", `%${matchedEvent.title}%`);
+    let existingQuery = supabase.from("proofs").select("*").eq("mssv", currentUser.mssv);
+    existingQuery = branchTargetClass
+      ? existingQuery.eq("source", `Điểm danh Chi đoàn:${matchedEvent.id}`)
+      : existingQuery.ilike("title", `%${matchedEvent.title}%`);
+    const { data: existingProof } = await existingQuery;
 
     if (existingProof && existingProof.length > 0) {
       return setErrorMsg(`Bạn đã được điểm danh sự kiện "${matchedEvent.title}" trước đó rồi!`);
@@ -105,8 +115,8 @@ export default function DiemDanhPage() {
       full_name: currentUser.fullName,
       title: `Được điểm danh hoạt động Tại sự kiện "${matchedEvent.title}"`,
       category_code: matchedEvent.category_code || "III.8",
-      points: Number(matchedEvent.points) || 4,
-      source: "Điểm danh QR (GPS)",
+      points: branchTargetClass ? (Number(matchedEvent.points) || 0) : (Number(matchedEvent.points) || 4),
+      source: branchTargetClass ? `Điểm danh Chi đoàn:${matchedEvent.id}` : "Điểm danh QR (GPS)",
       status: "Đã duyệt",
     };
 
