@@ -281,6 +281,7 @@ export default function AdminDashboard() {
   const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const [savingContent, setSavingContent] = useState(false);
+  const [imageUploadStatus, setImageUploadStatus] = useState<"idle" | "uploading" | "success" | "error">("idle");
   const previewUrls = useRef(new Set<string>());
 
   useEffect(() => {
@@ -300,10 +301,13 @@ export default function AdminDashboard() {
       alert("Vui lòng chọn tệp hình ảnh.");
       return;
     }
+    setImageUploadStatus("uploading");
     try {
       const url = await uploadMediaFile(file, "file", "website/content");
       onPick(url);
+      setImageUploadStatus("success");
     } catch (error) {
+      setImageUploadStatus("error");
       alert(error instanceof Error ? error.message : "Không tải được ảnh lên Media API.");
     }
   }
@@ -2930,8 +2934,8 @@ export default function AdminDashboard() {
                       onChange={(e) => setPostCoverImage(e.target.value)}
                       className="flex-1 border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#EE6425]"
                     />
-                    <label className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl cursor-pointer border border-slate-300 text-center whitespace-nowrap">
-                      Chọn tệp ảnh
+                    <label className={`px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl border border-slate-300 text-center whitespace-nowrap ${imageUploadStatus === "uploading" ? "pointer-events-none opacity-60" : "cursor-pointer"}`}>
+                      {imageUploadStatus === "uploading" ? "Đang tải ảnh lên Media..." : "Chọn tệp ảnh"}
                       <input
                         type="file"
                         accept="image/*"
@@ -2952,6 +2956,8 @@ export default function AdminDashboard() {
                       </button>
                     </div>
                   )}
+                  {imageUploadStatus === "uploading" && <p className="mt-1 text-xs font-semibold text-[#007A87]">Ảnh đang được tải trực tiếp lên máy chủ Media...</p>}
+                  {imageUploadStatus === "success" && <p className="mt-1 text-xs font-semibold text-emerald-600">Ảnh đã tải lên Media thành công.</p>}
                 </div>
 
                 <div>
@@ -2959,8 +2965,8 @@ export default function AdminDashboard() {
                   <div className="flex flex-wrap items-center gap-1.5 p-2 bg-slate-50 border border-slate-300 rounded-t-xl text-xs font-bold">
                     <button type="button" onClick={() => formatText("bold")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md font-black hover:bg-slate-100">B</button>
                     <button type="button" onClick={() => formatText("italic")} className="px-2.5 py-1 bg-white border border-slate-300 rounded-md italic hover:bg-slate-100">I</button>
-                    <label className="px-2.5 py-1 bg-orange-50 text-[#EE6425] border border-orange-200 rounded-md cursor-pointer hover:bg-orange-100">
-                      Chèn hình vào nội dung
+                    <label className={`px-2.5 py-1 bg-orange-50 text-[#EE6425] border border-orange-200 rounded-md hover:bg-orange-100 ${imageUploadStatus === "uploading" ? "pointer-events-none opacity-60" : "cursor-pointer"}`}>
+                      {imageUploadStatus === "uploading" ? "Đang tải ảnh lên Media..." : "Chèn hình vào nội dung"}
                       <input type="file" accept="image/*" onChange={(e) => insertImage(e.currentTarget, editorRef.current)} className="hidden" />
                     </label>
                   </div>
@@ -3315,6 +3321,8 @@ export default function AdminDashboard() {
                         />
                       </label>
                     </div>
+                    {uploadingBannerFile && <p className="text-xs font-semibold text-[#007A87]">Banner đang được tải trực tiếp lên máy chủ Media...</p>}
+                    {!uploadingBannerFile && newBannerImage && <p className="text-xs font-semibold text-emerald-600">Ảnh Banner đã tải lên Media thành công.</p>}
 
                     {/* PREVIEW ẢNH */}
                     {newBannerImage && (
