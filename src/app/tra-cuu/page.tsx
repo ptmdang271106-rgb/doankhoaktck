@@ -913,10 +913,9 @@ export default function CongDRLPage() {
                       <table className="w-full text-left text-xs">
                         <thead>
                           <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-[11px]">
-                            <th className="py-2 px-3 w-5/12">Nội dung đánh giá</th>
-                            <th className="py-2 px-2 text-center w-24">Quy định</th>
+                            <th className="py-2 px-3 w-6/12">Nội dung đánh giá</th>
                             <th className="py-2 px-2 text-center w-24">Số điểm</th>
-                            <th className="py-2 px-3 text-center w-4/12">Minh chứng đính kèm</th>
+                            <th className="py-2 px-3 text-center w-6/12">Minh chứng đính kèm</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -928,9 +927,6 @@ export default function CongDRLPage() {
                                 <td className="py-2.5 px-3 text-slate-700">
                                   <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                   <span className="block text-[11px] italic text-slate-500 mt-0.5 leading-snug">{item.subtext}</span>
-                                </td>
-                                <td className="py-2.5 px-2 text-center font-bold text-slate-600 whitespace-nowrap">
-                                  {item.maxLabel}
                                 </td>
                                 <td className="py-2.5 px-2 text-center">
                                   <input
