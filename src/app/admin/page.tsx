@@ -474,7 +474,7 @@ export default function AdminDashboard() {
       });
       if (error) throw new Error(error.code === "23505" ? "Lớp này đã tồn tại." : error.message);
       setSavedClasses(prev => [...prev, name]);
-      setStudentClassFilter(name);
+      // Giữ nguyên bộ lọc đang xem để các lớp hiện hữu không bị hiểu nhầm là đã mất sinh viên.
       setEnrollmentClass(name);
       setNewClass("");
     } catch (error) {
