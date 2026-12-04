@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ProofLinks } from "@/components/ProofLinks";
 import { searchStudents } from "@/lib/student-search";
-import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
+import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { getEventQr } from "@/lib/event-qr";
 
@@ -43,7 +43,7 @@ export default function ChiDoanDashboard() {
   const [studentsInClass, setStudentsInClass] = useState<any[]>([]);
   const [semesters, setSemesters] = useState<any[]>([]);
   const [reviewSemester, setReviewSemester] = useState("hk1_2026_2027");
-  const [reviewStatusFilter, setReviewStatusFilter] = useState("Tất cả");
+  const [reviewStatusFilter, setReviewStatusFilter] = useState("Chưa nộp");
   const [reviewSearch, setReviewSearch] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [studentProofs, setStudentProofs] = useState<any[]>([]);
@@ -375,8 +375,7 @@ export default function ChiDoanDashboard() {
   const daDuyetCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã duyệt").length;
 
   const statusFilteredStudents = studentsInClass.filter(st => {
-    if (reviewStatusFilter === "Tất cả") return true;
-    return getDRLStatus(getStudentSub(st.mssv)) === reviewStatusFilter;
+    return matchesDRLStatus(getStudentSub(st.mssv), reviewStatusFilter);
   });
 
   const matchingStudents = searchStudents(statusFilteredStudents, reviewSearch);

@@ -19,6 +19,15 @@ export function getDRLStatus(submission: any): DRLStatusType {
   return "Đã nộp";
 }
 
+export function matchesDRLStatus(submission: any, expected: string) {
+  if (expected === "Tất cả") return true;
+  const actual = getDRLStatus(submission);
+  const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  return normalize(actual) === normalize(expected)
+    || (normalize(expected).includes("da nop") && normalize(actual).includes("da nop"))
+    || (normalize(expected).includes("da duyet") && normalize(actual).includes("da duyet"));
+}
+
 export function DRLStatusBadge({
   status,
   size = "md",

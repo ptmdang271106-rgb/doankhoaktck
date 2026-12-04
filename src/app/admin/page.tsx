@@ -9,7 +9,7 @@ import { studentColumns } from "@/lib/student-import";
 import { searchStudents } from "@/lib/student-search";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { ProofLinks } from "@/components/ProofLinks";
-import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
+import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
 import { getEventQr } from "@/lib/event-qr";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
@@ -192,7 +192,7 @@ export default function AdminDashboard() {
   const [newClass, setNewClass] = useState("");
   const [addingClass, setAddingClass] = useState(false);
   const [studentClassFilter, setStudentClassFilter] = useState("");
-  const [studentDrlFilter, setStudentDrlFilter] = useState("Tất cả");
+  const [studentDrlFilter, setStudentDrlFilter] = useState("Chưa nộp");
   const [studentSearch, setStudentSearch] = useState("");
   const [editingStudent, setEditingStudent] = useState<any>(null);
   const [editingMssv, setEditingMssv] = useState<string | null>(null);
@@ -209,7 +209,7 @@ export default function AdminDashboard() {
   const [reviewSemester, setReviewSemester] = useState("hk1_2026_2027");
   const [reviewClass, setReviewClass] = useState("");
   const [reviewSearch, setReviewSearch] = useState("");
-  const [reviewStatusFilter, setReviewStatusFilter] = useState("Tất cả");
+  const [reviewStatusFilter, setReviewStatusFilter] = useState("Chưa nộp");
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
   const reviewRequest = useRef(0);
   const classNames = Array.from(new Set<string>([...savedClasses, ...students.map(s => s.student_class?.trim()).filter(Boolean)]))
@@ -222,16 +222,13 @@ export default function AdminDashboard() {
       s.full_name?.toLowerCase().includes(searchLower);
     const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
     const drlStatus = getDRLStatus(sub);
-    const matchDrl = studentDrlFilter === "Tất cả" ||
-      (studentDrlFilter === "Đã nộp" ? drlStatus === "Đã nộp" : drlStatus === studentDrlFilter);
+    const matchDrl = matchesDRLStatus(sub, studentDrlFilter);
     return matchClass && matchSearch && matchDrl;
   });
   const classStudents = searchStudents(students.filter(s => !reviewClass || s.student_class?.trim() === reviewClass), reviewSearch);
   const filteredReviewStudents = classStudents.filter(st => {
-    if (reviewStatusFilter === "Tất cả") return true;
     const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
-    const stStatus = getDRLStatus(sub);
-    return reviewStatusFilter === "Đã nộp" ? stStatus === "Đã nộp" : stStatus === reviewStatusFilter;
+    return matchesDRLStatus(sub, reviewStatusFilter);
   });
   const chuaNopReviewCount = classStudents.filter(st => {
     const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
