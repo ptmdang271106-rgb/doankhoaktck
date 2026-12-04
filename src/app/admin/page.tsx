@@ -140,7 +140,7 @@ export default function AdminDashboard() {
   const [savingMediaStorage, setSavingMediaStorage] = useState(false);
 
   // State sinh viên
-  const [studentInputMode, setStudentInputMode] = useState<"paste" | "manual" | "file">("paste");
+  const [studentInputMode, setStudentInputMode] = useState<"paste" | "manual" | "file">("file");
   const [pasteData, setPasteData] = useState("");
   const [manualMssv, setManualMssv] = useState("");
   const [manualFullName, setManualFullName] = useState("");
@@ -885,6 +885,22 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleRenameClass = async (oldName: string) => {
+    const nextName = window.prompt("Tên lớp mới:", oldName)?.trim().replace(/\s+/g, " ").normalize("NFC");
+    if (!nextName || nextName === oldName) return;
+    if (classNames.some((name) => name !== oldName && name.localeCompare(nextName, "vi", { sensitivity: "accent" }) === 0)) {
+      return alert("Tên lớp này đã tồn tại.");
+    }
+    const oldKey = "class:" + oldName.toLocaleLowerCase("vi");
+    const { error: settingError } = await supabase.from("site_settings").update({ key: "class:" + nextName.toLocaleLowerCase("vi"), value: nextName, updated_at: new Date().toISOString() }).eq("key", oldKey);
+    if (settingError) return alert("Không sửa được lớp: " + settingError.message);
+    const { error: studentError } = await supabase.from("students").update({ student_class: nextName }).eq("student_class", oldName);
+    if (studentError) return alert("Không cập nhật được sinh viên trong lớp: " + studentError.message);
+    setSavedClasses((classes) => classes.map((name) => name === oldName ? nextName : name));
+    if (enrollmentClass === oldName) setEnrollmentClass(nextName);
+    await fetchAllData();
+  };
+
   const handleAddManualStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!enrollmentClass) return alert("Vui lòng chọn lớp trước khi thêm sinh viên.");
@@ -1014,14 +1030,14 @@ export default function AdminDashboard() {
         }
 
         const shouldReplace = window.confirm(
-          `File có ${imported.length} sinh viên hợp lệ. Nhấn OK để XÓA TOÀN BỘ danh sách hiện tại và thay bằng file này.`,
+          `File có ${imported.length} sinh viên hợp lệ. Nhấn OK để XÓA danh sách hiện tại của lớp "${enrollmentClass}" và thay bằng file này.`,
         );
         if (!shouldReplace) {
           setAdminNotice({ type: "success", title: "Đã hủy nhập file", message: "Danh sách sinh viên hiện tại được giữ nguyên." });
           return;
         }
 
-        const { error: deleteError } = await supabase.from("students").delete().not("mssv", "is", null);
+        const { error: deleteError } = await supabase.from("students").delete().eq("student_class", enrollmentClass);
         if (deleteError) throw new Error("Lỗi xóa danh sách cũ: " + deleteError.message);
         const { error } = await supabase.from("students").insert(imported);
         if (error) throw new Error("Lỗi lưu danh sách mới: " + error.message);
@@ -1031,7 +1047,7 @@ export default function AdminDashboard() {
         setAdminNotice({
           type: "success",
           title: "Nhập danh sách thành công",
-          message: `${report.success}/${report.total} sinh viên mới đã thay thế toàn bộ danh sách cũ${report.errors.length ? ` • ${report.errors.length} dòng lỗi` : " • Không có lỗi"}`,
+          message: `${report.success}/${report.total} sinh viên mới đã thay thế danh sách lớp ${enrollmentClass}${report.errors.length ? ` • ${report.errors.length} dòng lỗi` : " • Không có lỗi"}`,
         });
         await fetchAllData();
       } catch (error) {
@@ -1556,7 +1572,7 @@ export default function AdminDashboard() {
               activeTab === "students" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
-            Quản lý Sinh viên ({students.length})
+            Quản lý Sinh viên & Lớp ({students.length})
           </button>
 
           <button
@@ -1658,6 +1674,15 @@ export default function AdminDashboard() {
                   <button disabled={addingClass || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50 whitespace-nowrap">{addingClass ? "Lưu…" : "Thêm"}</button>
                 </div>
               </form>
+              <div className="space-y-1.5 border-b border-slate-100 pb-3">
+                <h3 className="text-xs font-bold text-[#004A52]">Danh sách lớp học ({classNames.length})</h3>
+                {classNames.length === 0 ? <p className="text-[11px] text-slate-400">Chưa có lớp học.</p> : classNames.map((name) => (
+                  <div key={name} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1.5 text-[11px]">
+                    <span className="min-w-0 truncate font-semibold text-slate-700">{name}</span>
+                    <button type="button" onClick={() => handleRenameClass(name)} className="shrink-0 font-bold text-[#007A87] hover:underline">Sửa</button>
+                  </div>
+                ))}
+              </div>
               <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 gap-2">
                 <h3 className="text-xs font-bold text-[#004A52]">Thêm sinh viên</h3>
                 <button
@@ -1677,7 +1702,7 @@ export default function AdminDashboard() {
                 </select>
               </label>
               <fieldset disabled={!enrollmentClass} className="space-y-3 disabled:opacity-60">
-              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold text-slate-600">
+              <div className="hidden grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold text-slate-600">
                 <button type="button" onClick={() => setStudentInputMode("paste")} className={`py-1 rounded-lg transition ${studentInputMode === "paste" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Excel</button>
                 <button type="button" onClick={() => setStudentInputMode("manual")} className={`py-1 rounded-lg transition ${studentInputMode === "manual" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Thủ công</button>
                 <button type="button" onClick={() => setStudentInputMode("file")} className={`py-1 rounded-lg transition ${studentInputMode === "file" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Tải file</button>
@@ -1685,7 +1710,7 @@ export default function AdminDashboard() {
 
               {studentInputMode === "paste" && (
                 <div className="space-y-2">
-                  <p className="text-[11px] text-slate-500 leading-snug">Dán cột MSSV, họ tên từ Excel để thêm vào lớp đã chọn.</p>
+                  <p className="text-[11px] text-slate-500 leading-snug">Chỉ nhập Excel theo đúng file mẫu vào lớp đã chọn.</p>
                   <textarea
                     rows={4}
                     value={pasteData}
@@ -1750,8 +1775,8 @@ export default function AdminDashboard() {
 
               {studentInputMode === "file" && (
                 <div className="space-y-3 p-4 bg-slate-50 border border-dashed border-slate-300 rounded-2xl text-center">
-                  <p className="text-xs font-bold text-slate-700">Chọn file Excel (.xlsx, .xls), CSV hoặc TXT. Hệ thống đọc trang tính đầu tiên; sinh viên trùng MSSV sẽ được cập nhật vào lớp {enrollmentClass}.</p>
-                  <input disabled={importingStudents} type="file" accept=".xlsx,.xls,.csv,.txt" onChange={handleFileUpload} className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#EE6425] file:text-white cursor-pointer disabled:opacity-50" />
+                  <p className="text-xs font-bold text-slate-700">Chỉ nhận file Excel (.xlsx, .xls) theo đúng file mẫu. Danh sách trong lớp đã chọn sẽ được thay thế bằng file mới.</p>
+                  <input disabled={importingStudents} type="file" accept=".xlsx,.xls" onChange={handleFileUpload} className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:font-bold file:bg-[#EE6425] file:text-white cursor-pointer disabled:opacity-50" />
                   {importingStudents && <p className="text-xs font-bold text-[#007A87]">Đang đọc và nhập danh sách...</p>}
                   {studentImportReport && !importingStudents && (
                     <div className={`rounded-xl border p-3 text-left text-[11px] ${studentImportReport.success > 0 ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-700"}`}>
