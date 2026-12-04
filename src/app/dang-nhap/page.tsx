@@ -124,6 +124,8 @@ function LoginForm() {
       localStorage.setItem("ctut_current_user", JSON.stringify(result.user));
       if (result.user.role === "branch_admin") {
         router.push("/admin/chi-doan");
+      } else if (result.user.role === "content_editor") {
+        router.push("/admin/bien-tap");
       } else {
         router.push(loginRole === "admin" ? "/admin" : redirectUrl);
       }

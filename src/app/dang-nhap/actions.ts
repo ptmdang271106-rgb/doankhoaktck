@@ -124,7 +124,7 @@ export async function changeUserPassword(params: {
   }
 
   // 1. Cán bộ Chi đoàn
-  if (role === "branch_admin") {
+  if (role === "branch_admin" || role === "content_editor") {
     const { data, error } = await supabase
       .from("branch_officers")
       .select("id, password")

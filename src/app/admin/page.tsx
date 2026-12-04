@@ -1540,7 +1540,7 @@ export default function AdminDashboard() {
           } lg:static lg:z-20 lg:flex lg:w-auto lg:rounded-2xl lg:border lg:border-slate-200 lg:bg-white lg:p-2 lg:shadow-sm lg:sticky lg:top-3 flex-col gap-1`}
         >
           <div className="lg:hidden flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100">
-          <style>{`[data-content-editor="true"] > button:not(:nth-of-type(8)) { display: none; }`}</style>
+          <style>{`[data-content-editor="true"] > button:not([data-editor-visible]) { display: none; }`}</style>
             <span className="text-xs font-black text-[#004A52] uppercase">Menu quản trị</span>
             <button
               type="button"
@@ -1617,7 +1617,7 @@ export default function AdminDashboard() {
             Sự kiện & Điểm danh ({events.length})
           </button>
 
-          <button
+          <button data-editor-visible="posts"
             onClick={() => { setActiveTab("posts"); setIsMobileNavOpen(false); }}
             className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
               activeTab === "posts" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
@@ -1635,7 +1635,7 @@ export default function AdminDashboard() {
             Hỗ trợ sinh viên ({supportRequests.filter((request) => request.status === "new").length})
           </button>
 
-          <button
+          <button data-editor-visible="banners"
             onClick={() => { setActiveTab("banners"); setIsMobileNavOpen(false); }}
             className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
               activeTab === "banners" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
