@@ -367,7 +367,7 @@ export default function ChiDoanDashboard() {
   };
 
   const getStudentSub = (mssv: string) => {
-    return submissionsMap[`${mssv}_${reviewSemester}`] || submissionsMap[mssv];
+    return submissionsMap[`${mssv}_${reviewSemester}`];
   };
 
   const chuaNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Chưa nộp").length;

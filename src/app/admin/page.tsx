@@ -220,26 +220,26 @@ export default function AdminDashboard() {
     const matchSearch = !searchLower ||
       s.mssv?.toLowerCase().includes(searchLower) ||
       s.full_name?.toLowerCase().includes(searchLower);
-    const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
+    const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
     const drlStatus = getDRLStatus(sub);
     const matchDrl = matchesDRLStatus(sub, studentDrlFilter);
     return matchClass && matchSearch && matchDrl;
   });
   const classStudents = searchStudents(students.filter(s => !reviewClass || s.student_class?.trim() === reviewClass), reviewSearch);
   const filteredReviewStudents = classStudents.filter(st => {
-    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
+    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`];
     return matchesDRLStatus(sub, reviewStatusFilter);
   });
   const chuaNopReviewCount = classStudents.filter(st => {
-    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
+    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`];
     return getDRLStatus(sub) === "Chưa nộp";
   }).length;
   const daNopReviewCount = classStudents.filter(st => {
-    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
+    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`];
     return getDRLStatus(sub) === "Đã nộp";
   }).length;
   const daDuyetReviewCount = classStudents.filter(st => {
-    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
+    const sub = submissionsMap[`${st.mssv}_${reviewSemester}`];
     return getDRLStatus(sub) === "Đã duyệt";
   }).length;
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
@@ -1201,7 +1201,7 @@ export default function AdminDashboard() {
     setEditUnionDate(s.union_date || "");
     setEditPartyDate(s.party_date || "");
     setEditChuaKetNap(Boolean(s.chua_ket_nap_doan));
-    const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
+    const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
     setEditDrlStatus(getDRLStatus(sub));
   };
 
@@ -1878,7 +1878,7 @@ export default function AdminDashboard() {
                   <div className="md:hidden space-y-2.5 max-h-[65vh] overflow-y-auto pr-1">
                     {visibleStudents.map((s, idx) => {
                       const isEditing = editingMssv === s.mssv;
-                      const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
+                      const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
                       const drlStatus = getDRLStatus(sub);
 
                       if (isEditing) {
@@ -1966,7 +1966,7 @@ export default function AdminDashboard() {
                       <tbody className="divide-y divide-slate-100">
                         {visibleStudents.map((s, idx) => {
                           const isEditing = editingMssv === s.mssv;
-                          const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
+                          const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
                           const drlStatus = getDRLStatus(sub);
 
                           if (isEditing) {
@@ -2657,7 +2657,7 @@ export default function AdminDashboard() {
                   </p>
                 )}
                 {filteredReviewStudents.map(st => {
-                  const sub = submissionsMap[`${st.mssv}_${reviewSemester}`] || submissionsMap[st.mssv];
+                  const sub = submissionsMap[`${st.mssv}_${reviewSemester}`];
                   const stStatus = getDRLStatus(sub);
                   return (
                     <div
