@@ -1,9 +1,14 @@
+import { EVALUATION_DATA } from "./evaluation-data";
+
 export interface DRLCriterionItem {
   id: string;
   title: string;
   subtext: string;
   max: number;
   maxLabel: string;
+  guide?: string;
+  inputType?: "number" | "boolean";
+  unit?: string;
 }
 
 export interface DRLSection {
@@ -13,7 +18,7 @@ export interface DRLSection {
   items: DRLCriterionItem[];
 }
 
-export const DRL_SECTIONS_FULL: DRLSection[] = [
+const BASE_DRL_SECTIONS_FULL: DRLSection[] = [
   {
     id: "sec1",
     title: "I. Đánh giá về ý thức tham gia học tập",
@@ -111,4 +116,30 @@ export const DRL_SECTIONS_FULL: DRLSection[] = [
     ],
   },
 ];
+
+// EVALUATION_DATA là nội dung chuẩn của phiếu chấm. Giữ `max` của bộ dữ liệu
+// hiện tại để không thay đổi giới hạn điểm đã được lưu và đang sử dụng.
+const evaluationCriteria = new Map(
+  EVALUATION_DATA.flatMap((section) => section.criteria.map((criterion) => [criterion.id.replace(".", "_"), criterion] as const)),
+);
+
+export const DRL_SECTIONS_FULL: DRLSection[] = BASE_DRL_SECTIONS_FULL.map((section) => {
+  const evaluationSection = EVALUATION_DATA.find((item) => item.id.replace("-", "") === section.id);
+  return {
+    ...section,
+    title: evaluationSection?.title.replace(/\s*\(Điểm tối đa là \d+ điểm\)$/, "") || section.title,
+    items: section.items.map((item) => {
+      const criterion = evaluationCriteria.get(item.id);
+      if (!criterion) return item;
+      return {
+        ...item,
+        title: criterion.content,
+        subtext: criterion.guide.replace(/\s*\n\s*/g, " | "),
+        guide: criterion.guide,
+        inputType: criterion.type,
+        unit: criterion.unit,
+      };
+    }),
+  };
+});
 
