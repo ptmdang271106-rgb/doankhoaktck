@@ -38,6 +38,8 @@ export function DRLStatusBadge({
   const norm =
     status === "Đã duyệt" || String(status).toLowerCase().includes("duyệt")
       ? "Đã duyệt"
+      : status === "Chưa nộp" || String(status).toLowerCase().includes("chưa nộp")
+      ? "Chưa nộp"
       : status === "Đã nộp" || String(status).toLowerCase().includes("nộp")
       ? "Đã nộp"
       : "Chưa nộp";
