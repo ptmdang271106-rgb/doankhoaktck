@@ -765,11 +765,8 @@ export default function AdminDashboard() {
       setStudentProofs(proofs || []);
       if (sub) {
         setStudentSubmission(sub);
-        if (sub.scores_detail) {
-          setOfficerScores(sub.scores_detail);
-        } else {
-          setOfficerScores({});
-        }
+        // Có phiếu SV thì lấy điểm tự chấm làm mặc định; chưa nộp thì lớp chấm = 0.
+        setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : (sub.scores_detail || {}));
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
@@ -2767,7 +2764,8 @@ export default function AdminDashboard() {
                                 <tbody className="divide-y divide-slate-100">
                                   {section.items.map((item) => {
                                     const svVal = studentSubmission?.scores_detail?.[item.id] || 0;
-                                    const classVal = officerScores[item.id] !== undefined ? officerScores[item.id] : svVal;
+                                    const hasSubmitted = ["Đã nộp", "Đã duyệt"].includes(getDRLStatus(studentSubmission));
+                                    const classVal = officerScores[item.id] !== undefined ? officerScores[item.id] : (hasSubmitted ? svVal : 0);
 
                                     return (
                                       <tr key={item.id} className="hover:bg-slate-50">

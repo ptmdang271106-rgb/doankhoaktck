@@ -1,7 +1,7 @@
 "use client";
 
 import { siteImages } from "@/lib/site-images";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -86,12 +86,51 @@ export default function CongDRLPage() {
   const [deletingPendingProof, setDeletingPendingProof] = useState(false);
   const [pendingSavedProof, setPendingSavedProof] = useState<any>(null);
   const [notice, setNotice] = useState<{ type: "success" | "error"; title: string; message: string } | null>(null);
+  const draftReadyRef = useRef<string | null>(null);
+  const draftDirtyRef = useRef(false);
+  const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
 
   // Điểm tự chấm luôn bắt đầu từ 0; chỉ khôi phục điểm đã lưu của đúng học kỳ.
   const [scores, setScores] = useState<{ [key: string]: number }>({});
 
   const [drlStatus, setDrlStatus] = useState<string>("Chưa nộp");
   const [finalScore, setFinalScore] = useState<number | null>(null);
+
+  const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
+
+  const readDraft = (mssv: string, semesterId: string) => {
+    try {
+      const raw = window.localStorage.getItem(getDraftKey(mssv, semesterId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return {
+        scores: parsed?.scores && typeof parsed.scores === "object" ? parsed.scores : {},
+        itemProofs: parsed?.itemProofs && typeof parsed.itemProofs === "object" ? parsed.itemProofs : {},
+        updatedAt: typeof parsed?.updatedAt === "number" ? parsed.updatedAt : null,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const markDraftDirty = () => {
+    if (!currentUser?.mssv || !selectedSemester) return;
+    draftReadyRef.current = getDraftKey(currentUser.mssv, selectedSemester);
+    draftDirtyRef.current = true;
+  };
+
+  useEffect(() => {
+    if (!currentUser?.mssv || !selectedSemester) return;
+    const key = getDraftKey(currentUser.mssv, selectedSemester);
+    if (draftReadyRef.current !== key || !draftDirtyRef.current) return;
+    try {
+      const updatedAt = Date.now();
+      window.localStorage.setItem(key, JSON.stringify({ scores, itemProofs, updatedAt }));
+      setDraftSavedAt(updatedAt);
+    } catch {
+      // localStorage có thể bị chặn ở chế độ riêng tư; dữ liệu vẫn được giữ trong state.
+    }
+  }, [scores, itemProofs, currentUser?.mssv, selectedSemester]);
 
   useEffect(() => {
     const fetchSemesters = async () => {
@@ -136,9 +175,15 @@ export default function CongDRLPage() {
 
   const loadData = async (mssv: string, semesterId: string) => {
     setLoading(true);
+    const draftKey = getDraftKey(mssv, semesterId);
+    const draft = readDraft(mssv, semesterId);
+    draftReadyRef.current = draftKey;
+    draftDirtyRef.current = Boolean(draft);
+    setDraftSavedAt(draft?.updatedAt || null);
     setScores({});
     setProofs([]);
-    setItemProofs({});
+    setItemProofs(draft?.itemProofs || {});
+    if (draft?.scores) setScores(draft.scores);
     try {
       const { data: proofData } = await supabase
         .from("proofs")
@@ -156,6 +201,9 @@ export default function CongDRLPage() {
             proofMap[itemId] = combineProofs(proofMap[itemId], p.image);
           }
         });
+        Object.entries(draft?.itemProofs || {}).forEach(([itemId, links]) => {
+          if (typeof links === "string") proofMap[itemId] = combineProofs(proofMap[itemId], links);
+        });
         setItemProofs(proofMap);
       }
 
@@ -169,15 +217,18 @@ export default function CongDRLPage() {
       if (drlData) {
         setDrlStatus(getDRLStatus(drlData));
         setFinalScore(drlData.final_score);
-        if (drlData.scores_detail) setScores(drlData.scores_detail);
+        if (!draft && drlData.scores_detail) setScores(drlData.scores_detail);
         for (const [item, value] of Object.entries(drlData.proofs_detail || {})) {
           if (typeof value === "string") proofMap[item] = combineProofs(proofMap[item], value);
         }
+        Object.entries(draft?.itemProofs || {}).forEach(([itemId, links]) => {
+          if (typeof links === "string") proofMap[itemId] = combineProofs(proofMap[itemId], links);
+        });
         setItemProofs({ ...proofMap });
       } else {
         setDrlStatus("Chưa nộp");
         setFinalScore(null);
-        setScores({});
+        if (!draft) setScores({});
       }
     } catch (e) {
       console.error(e);
@@ -194,6 +245,7 @@ export default function CongDRLPage() {
   // Cho phép sinh viên tự nhập điểm trực tiếp
   const handleDirectScoreChange = (itemId: string, val: number) => {
     if (!isSemesterOpen) return;
+    markDraftDirty();
     const safeVal = Math.max(0, val || 0);
     setScores((prev) => ({ ...prev, [itemId]: safeVal }));
   };
@@ -240,6 +292,7 @@ export default function CongDRLPage() {
         .select("*");
       if (error) throw new Error(error.message);
       setProofs(prev => [savedRecords?.[0] || record, ...prev]);
+      markDraftDirty();
       setItemProofs(prev => ({ ...prev, [itemId]: combineProofs(prev[itemId], uploadedUrl) }));
       setNotice({ type: "success", title: "Tải minh chứng thành công", message: "Tệp đã được lưu và ghi nhận vào tiêu chí đã chọn." });
     } catch (error) {
@@ -280,9 +333,18 @@ export default function CongDRLPage() {
       setProofs((prev) => prev.filter((item) => Number(item.id) !== proofId));
 
       const itemId = itemIdsByCode.get(proof.category_code);
+      const nextItemProofs = { ...itemProofs };
       if (itemId && itemProofs[itemId]) {
         const remainingUrls = proofUrls(itemProofs[itemId]).filter((u) => !proofUrls(proof.image).includes(u));
-        setItemProofs((prev) => ({ ...prev, [itemId]: remainingUrls.join("\n") }));
+        nextItemProofs[itemId] = remainingUrls.join("\n");
+        markDraftDirty();
+        setItemProofs(nextItemProofs);
+        const { error: syncError } = await supabase
+          .from("drl_submissions")
+          .update({ proofs_detail: Object.fromEntries(Object.entries(nextItemProofs).map(([id, links]) => [id, proofUrls(links).join("\n")])) })
+          .eq("mssv", currentUser.mssv)
+          .eq("semester_id", selectedSemester);
+        if (syncError) throw new Error(syncError.message);
       }
 
       setPendingSavedProof(null);
@@ -339,6 +401,7 @@ export default function CongDRLPage() {
       }
 
       const nextItemProofs = { ...itemProofs, [itemId]: nextUrls.join("\n") };
+      markDraftDirty();
       setItemProofs(nextItemProofs);
       setProofs((previous) => previous.flatMap((proof) => {
         const proofId = Number(proof.id);
@@ -424,6 +487,13 @@ export default function CongDRLPage() {
         console.error(error);
       } else {
         setDrlStatus("Đã nộp");
+        try {
+          window.localStorage.removeItem(getDraftKey(currentUser.mssv, selectedSemester));
+        } catch {
+          // Không ảnh hưởng đến việc nộp phiếu nếu trình duyệt không cho phép xóa localStorage.
+        }
+        draftDirtyRef.current = false;
+        setDraftSavedAt(null);
         setNotice({ type: "success", title: "Nộp phiếu ĐRL thành công", message: "BCH Chi đoàn sẽ sớm kiểm tra và duyệt điểm của bạn." });
         loadData(currentUser.mssv, selectedSemester);
       }
@@ -785,6 +855,9 @@ export default function CongDRLPage() {
                 <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
                   Nhập trực tiếp số điểm cho từng mục và đính kèm minh chứng nếu có.
                 </p>
+                <p className="mt-1 text-[10px] font-semibold text-emerald-600">
+                  {draftSavedAt ? "Đã lưu tạm trên trình duyệt — có thể khôi phục khi tải lại trang." : "Dữ liệu sẽ được lưu tạm trên trình duyệt khi bạn nhập."}
+                </p>
               </div>
               <div className="flex-shrink-0">
                 <DRLStatusBadge status={drlStatus} size="sm" />
@@ -846,7 +919,10 @@ export default function CongDRLPage() {
                                     <input
                                       type="text"
                                       value={itemProofs[item.id] || ""}
-                                      onChange={(e) => setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                                      onChange={(e) => {
+                                        markDraftDirty();
+                                        setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }));
+                                      }}
                                       placeholder="Link minh chứng..."
                                       className="flex-1 min-w-0 h-8 border border-slate-200 rounded-lg px-2.5 text-[11px] outline-none focus:border-[#EE6425] bg-slate-50/70"
                                     />
@@ -909,7 +985,10 @@ export default function CongDRLPage() {
                                       <input
                                         type="text"
                                         value={itemProofs[item.id] || ""}
-                                        onChange={(e) => setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                                        onChange={(e) => {
+                                          markDraftDirty();
+                                          setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }));
+                                        }}
                                         placeholder="Link minh chứng..."
                                         className="flex-1 min-w-0 h-8 border border-slate-300 rounded-lg px-2 text-[11px] outline-none focus:border-[#EE6425]"
                                       />

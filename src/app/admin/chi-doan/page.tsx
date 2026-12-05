@@ -409,10 +409,9 @@ export default function ChiDoanDashboard() {
       setStudentProofs(proofs || []);
       if (sub) {
         setStudentSubmission(sub);
-        // Chỉ load điểm lớp đã chấm nếu trạng thái là "Đã duyệt" (lớp đã từng chấm và gửi điểm)
-        // Nếu chỉ là "Đã nộp" (SV nộp nhưng lớp chưa chấm), scores_detail là điểm SV tự chấm → không dùng
-        const isDuyet = String(sub.status || "").toLowerCase().includes("đã duyệt");
-        setOfficerScores(isDuyet ? (sub.scores_detail || {}) : {});
+        // Khi SV mới nộp, scores_detail chính là điểm tự chấm nên dùng làm
+        // giá trị mặc định cho cột lớp chấm. Nếu chưa nộp thì lớp chấm = 0.
+        setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : (sub.scores_detail || {}));
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
@@ -861,8 +860,10 @@ export default function ChiDoanDashboard() {
                               <tbody className="divide-y divide-slate-100">
                                 {section.items.map((item) => {
                                   const svVal = studentSubmission?.scores_detail?.[item.id] || 0;
-                                  // Điểm lớp chấm: dùng giá trị đã nhập, hoặc 0 nếu chưa nhập (KHÔNG lấy điểm SV tự chấm làm mặc định)
-                                  const classVal = officerScores[item.id] !== undefined ? officerScores[item.id] : 0;
+                                  // Không có phiếu SV thì cột lớp chấm bắt đầu từ 0;
+                                  // có phiếu thì mặc định theo điểm SV tự chấm.
+                                  const hasSubmitted = ["Đã nộp", "Đã duyệt"].includes(getDRLStatus(studentSubmission));
+                                  const classVal = officerScores[item.id] !== undefined ? officerScores[item.id] : (hasSubmitted ? svVal : 0);
 
                                   return (
                                     <tr key={item.id} className="hover:bg-slate-50">
