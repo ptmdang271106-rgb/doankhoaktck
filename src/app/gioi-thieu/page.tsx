@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { supabase } from "@/lib/supabase";
+import { DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT } from "@/lib/intro-content";
 
 function GioiThieuContent() {
   const searchParams = useSearchParams();
@@ -34,7 +35,7 @@ function GioiThieuContent() {
         if (currentTab === "lienchihoi") {
           setContentHtml(`<h2>Liên chi hội KTCK</h2><p>Chưa có nội dung giới thiệu Liên chi hội.</p>`);
         } else if (currentTab === "truyenthong-sukien") {
-          setContentHtml(`<h2>Ban Truyền thông và Sự kiện</h2><p>Chưa có nội dung giới thiệu Ban Truyền thông và Sự kiện.</p>`);
+          setContentHtml(DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT);
         } else {
           setContentHtml(`<h2>Đoàn khoa KTCK</h2><p>Chưa có nội dung giới thiệu Đoàn khoa.</p>`);
         }

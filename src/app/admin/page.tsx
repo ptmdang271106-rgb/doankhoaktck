@@ -14,6 +14,7 @@ import { getEventQr } from "@/lib/event-qr";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { uploadMediaFile } from "@/lib/media-storage";
+import { DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT } from "@/lib/intro-content";
 
 const EVENT_CRITERIA_OPTIONS = [
   { code: "I.1", label: "I.1 Điểm TB học tập tích lũy thang 4", max: 5 },
@@ -519,7 +520,9 @@ export default function AdminDashboard() {
     supabase.from("site_settings").select("value").eq("key", aboutTargetKey)
       .abortSignal(controller.signal).maybeSingle().then(({ data }) => {
         if (!controller.signal.aborted && aboutEditorRef.current) {
-          aboutEditorRef.current.innerHTML = data?.value || "";
+          aboutEditorRef.current.innerHTML = data?.value || (
+            aboutTargetKey === "about_truyenthong_sukien" ? DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT : ""
+          );
         }
       });
     return () => controller.abort();

@@ -87,11 +87,8 @@ export default function CongDRLPage() {
   const [pendingSavedProof, setPendingSavedProof] = useState<any>(null);
   const [notice, setNotice] = useState<{ type: "success" | "error"; title: string; message: string } | null>(null);
 
-  // Sinh viên tự nhập trực tiếp số điểm đạt được
-  const [scores, setScores] = useState<{ [key: string]: number }>({
-    "1_1": 3, "2_1": 5, "2_2": 5, "2_3": 5, "2_4": 5, "2_5": 5, "2_6": 5, "2_7": 5, "2_8": 5,
-    "3_1": 3, "3_2": 3, "4_1": 10, "5_1": 3,
-  });
+  // Điểm tự chấm luôn bắt đầu từ 0; chỉ khôi phục điểm đã lưu của đúng học kỳ.
+  const [scores, setScores] = useState<{ [key: string]: number }>({});
 
   const [drlStatus, setDrlStatus] = useState<string>("Chưa nộp");
   const [finalScore, setFinalScore] = useState<number | null>(null);
@@ -139,6 +136,9 @@ export default function CongDRLPage() {
 
   const loadData = async (mssv: string, semesterId: string) => {
     setLoading(true);
+    setScores({});
+    setProofs([]);
+    setItemProofs({});
     try {
       const { data: proofData } = await supabase
         .from("proofs")
@@ -177,6 +177,7 @@ export default function CongDRLPage() {
       } else {
         setDrlStatus("Chưa nộp");
         setFinalScore(null);
+        setScores({});
       }
     } catch (e) {
       console.error(e);
@@ -233,9 +234,12 @@ export default function CongDRLPage() {
         status: "Đã nạp theo phiếu",
         created_at: new Date().toISOString(),
       };
-      const { error } = await supabase.from("proofs").insert([record]);
+      const { data: savedRecords, error } = await supabase
+        .from("proofs")
+        .insert([record])
+        .select("*");
       if (error) throw new Error(error.message);
-      setProofs(prev => [record, ...prev]);
+      setProofs(prev => [savedRecords?.[0] || record, ...prev]);
       setItemProofs(prev => ({ ...prev, [itemId]: combineProofs(prev[itemId], uploadedUrl) }));
       setNotice({ type: "success", title: "Tải minh chứng thành công", message: "Tệp đã được lưu và ghi nhận vào tiêu chí đã chọn." });
     } catch (error) {
@@ -257,13 +261,23 @@ export default function CongDRLPage() {
   const confirmDeleteSavedProof = async () => {
     const proof = pendingSavedProof;
     if (!proof) return;
-    setDeletingProofId(proof.id);
+    const proofId = Number(proof.id);
+    if (!Number.isInteger(proofId) || proofId <= 0) {
+      setPendingSavedProof(null);
+      setNotice({
+        type: "error",
+        title: "Không xóa được minh chứng",
+        message: "Minh chứng này không có mã bản ghi hợp lệ. Vui lòng tải lại trang rồi thử xóa lại.",
+      });
+      return;
+    }
+    setDeletingProofId(proofId);
     try {
       for (const url of proofUrls(proof.image)) await deleteProofFromStorage(url);
-      const { error } = await supabase.from("proofs").delete().eq("id", proof.id);
+      const { error } = await supabase.from("proofs").delete().eq("id", proofId);
       if (error) throw new Error(error.message);
 
-      setProofs((prev) => prev.filter((item) => item.id !== proof.id));
+      setProofs((prev) => prev.filter((item) => Number(item.id) !== proofId));
 
       const itemId = itemIdsByCode.get(proof.category_code);
       if (itemId && itemProofs[itemId]) {
@@ -298,6 +312,53 @@ export default function CongDRLPage() {
       setNotice({ type: "error", title: "Không xóa được tệp", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     } finally {
       setDeletingPendingProof(false);
+    }
+  };
+
+  // Xóa minh chứng ngay tại tiêu chí trong phiếu DRL và đồng bộ với danh sách minh chứng.
+  const handleRemoveItemProof = async (itemId: string, url: string) => {
+    const categoryCode = criterionCode(itemId);
+    const affectedProofs = proofs.filter((proof) =>
+      proof.source === "Phiếu đánh giá ĐRL" &&
+      proof.category_code === categoryCode &&
+      proofUrls(proof.image).includes(url),
+    );
+    const nextUrls = proofUrls(itemProofs[itemId]).filter((item) => item !== url);
+
+    try {
+      await deleteProofFromStorage(url);
+
+      for (const proof of affectedProofs) {
+        const proofId = Number(proof.id);
+        if (!Number.isInteger(proofId) || proofId <= 0) continue;
+        const remaining = proofUrls(proof.image).filter((item) => item !== url);
+        const result = remaining.length
+          ? await supabase.from("proofs").update({ image: remaining.join("\n") }).eq("id", proofId)
+          : await supabase.from("proofs").delete().eq("id", proofId);
+        if (result.error) throw new Error(result.error.message);
+      }
+
+      const nextItemProofs = { ...itemProofs, [itemId]: nextUrls.join("\n") };
+      setItemProofs(nextItemProofs);
+      setProofs((previous) => previous.flatMap((proof) => {
+        const proofId = Number(proof.id);
+        if (!affectedProofs.some((item) => Number(item.id) === proofId)) return [proof];
+        const remaining = proofUrls(proof.image).filter((item) => item !== url);
+        return remaining.length ? [{ ...proof, image: remaining.join("\n") }] : [];
+      }));
+
+      if (currentUser?.mssv) {
+        const { error } = await supabase
+          .from("drl_submissions")
+          .update({ proofs_detail: Object.fromEntries(Object.entries(nextItemProofs).map(([id, links]) => [id, proofUrls(links).join("\n")])) })
+          .eq("mssv", currentUser.mssv)
+          .eq("semester_id", selectedSemester);
+        if (error) throw new Error(error.message);
+      }
+
+      setNotice({ type: "success", title: "Đã xóa minh chứng", message: "Minh chứng đã được xóa khỏi phiếu DRL và danh sách minh chứng." });
+    } catch (error) {
+      setNotice({ type: "error", title: "Không xóa được minh chứng", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     }
   };
 
@@ -802,7 +863,7 @@ export default function CongDRLPage() {
                                     </label>
                                   </div>
                                 )}
-                                <ProofLinks value={itemProofs[item.id]} />
+                                <ProofLinks value={itemProofs[item.id]} onRemove={(url) => handleRemoveItemProof(item.id, url)} />
                               </div>
                             )}
                           </div>
@@ -865,7 +926,7 @@ export default function CongDRLPage() {
                                       </label>
                                     </div>
                                   ) : null}
-                                  <ProofLinks value={itemProofs[item.id]} />
+                                  <ProofLinks value={itemProofs[item.id]} onRemove={(url) => handleRemoveItemProof(item.id, url)} />
                                 </td>
                               </tr>
                             );
