@@ -34,6 +34,13 @@ async function storeProofImages(value: string) {
 }
 
 const DRL_SECTIONS = DRL_SECTIONS_FULL;
+function getSubmissionDisplayStatus(submission: any) {
+  const rawStatus = String(submission?.status || "").toLowerCase();
+  if (rawStatus.includes("chờ duyệt") || rawStatus.includes("cho duyet")) return "BCH Chi đoàn đã duyệt";
+  if (getDRLStatus(submission) === "Đã duyệt") return "BTV Đoàn khoa đã duyệt";
+  return getDRLStatus(submission);
+}
+
 function criterionCode(itemId: string) {
   const [section, item] = itemId.split("_");
   return `${["I", "II", "III", "IV", "V"][Number(section) - 1]}.${item}`;
@@ -94,6 +101,7 @@ export default function CongDRLPage() {
   const [scores, setScores] = useState<{ [key: string]: number }>({});
 
   const [drlStatus, setDrlStatus] = useState<string>("Chưa nộp");
+  const [drlDisplayStatus, setDrlDisplayStatus] = useState<string>("Chưa nộp");
   const [finalScore, setFinalScore] = useState<number | null>(null);
 
   const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
@@ -215,8 +223,10 @@ export default function CongDRLPage() {
         .maybeSingle();
 
       if (drlData) {
-        setDrlStatus(getDRLStatus(drlData));
-        setFinalScore(drlData.final_score);
+        const submissionStatus = getDRLStatus(drlData);
+        setDrlStatus(submissionStatus);
+        setDrlDisplayStatus(getSubmissionDisplayStatus(drlData));
+        setFinalScore(submissionStatus === "Đã duyệt" ? drlData.final_score : null);
         if (!draft && drlData.scores_detail) setScores(drlData.scores_detail);
         for (const [item, value] of Object.entries(drlData.proofs_detail || {})) {
           if (typeof value === "string") proofMap[item] = combineProofs(proofMap[item], value);
@@ -227,6 +237,7 @@ export default function CongDRLPage() {
         setItemProofs({ ...proofMap });
       } else {
         setDrlStatus("Chưa nộp");
+        setDrlDisplayStatus("Chưa nộp");
         setFinalScore(null);
         if (!draft) setScores({});
       }
@@ -475,6 +486,8 @@ export default function CongDRLPage() {
           async ([id, links]) => [id, await storeProofImages(links)]
         ))),
         status: "Đã nộp",
+        // Nộp lại phải xóa điểm lớp/BTV cũ; BCH sẽ duyệt lại từ đầu.
+        final_score: null,
         submitted_at: new Date().toISOString(),
       };
 
@@ -487,6 +500,8 @@ export default function CongDRLPage() {
         console.error(error);
       } else {
         setDrlStatus("Đã nộp");
+        setDrlDisplayStatus("Đã nộp");
+        setFinalScore(null);
         try {
           window.localStorage.removeItem(getDraftKey(currentUser.mssv, selectedSemester));
         } catch {
@@ -600,7 +615,7 @@ export default function CongDRLPage() {
             </span>
             <div className="mt-1.5 flex flex-col items-center gap-1">
               <span className="text-[10px] text-teal-200">Trạng thái ĐRL:</span>
-              <DRLStatusBadge status={drlStatus} size="sm" />
+              <DRLStatusBadge status={drlDisplayStatus} size="sm" />
             </div>
           </div>
         </div>
@@ -860,7 +875,7 @@ export default function CongDRLPage() {
                 </p>
               </div>
               <div className="flex-shrink-0">
-                <DRLStatusBadge status={drlStatus} size="sm" />
+                <DRLStatusBadge status={drlDisplayStatus} size="sm" />
               </div>
             </div>
 
@@ -1058,7 +1073,7 @@ export default function CongDRLPage() {
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 max-w-md mx-auto text-xs space-y-3">
               <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                 <span className="text-slate-600 font-bold">Trạng thái hồ sơ:</span>
-                <DRLStatusBadge status={drlStatus} size="sm" />
+                <DRLStatusBadge status={drlDisplayStatus} size="sm" />
               </div>
               <div className="text-[11px] text-slate-600 leading-relaxed text-left">
                 {drlStatus === "Chưa nộp" && "Bạn chưa gửi phiếu tự chấm điểm rèn luyện cho học kỳ này. Vui lòng chuyển sang Tab 2 để hoàn thành phiếu và nộp minh chứng."}

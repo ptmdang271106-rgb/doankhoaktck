@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ProofLinks } from "@/components/ProofLinks";
 import { searchStudents } from "@/lib/student-search";
-import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
+import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { getEventQr } from "@/lib/event-qr";
 
@@ -22,6 +22,30 @@ function getAttendanceWindowStatus(event: any, now = Date.now()) {
   if (Number.isFinite(startsAt) && now < startsAt) return { label: "Chưa mở", className: "bg-amber-100 text-amber-700" };
   if (Number.isFinite(endsAt) && now > endsAt) return { label: "Đã kết thúc", className: "bg-slate-200 text-slate-600" };
   return { label: "Đang mở", className: "bg-emerald-100 text-emerald-700" };
+}
+
+function normalizeClassName(value: unknown) {
+  return String(value || "")
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleLowerCase("vi-VN");
+}
+
+function getBranchReviewStatus(submission: any) {
+  const rawStatus = String(submission?.status || "").toLowerCase();
+  // Với BCH, thao tác gửi lên BTV đã là một bước duyệt của BCH.
+  if (rawStatus.includes("chờ duyệt") || rawStatus.includes("cho duyet")) return "BCH Chi đoàn đã duyệt";
+  if (getDRLStatus(submission) === "Đã duyệt") return "BTV Đoàn khoa đã duyệt";
+  return getDRLStatus(submission);
+}
+
+function matchesBranchReviewStatus(submission: any, expected: string) {
+  if (expected === "Tất cả") return true;
+  const actual = getBranchReviewStatus(submission);
+  // Tương thích bộ lọc cũ đã lưu trong phiên hiện tại.
+  if (expected === "Đã duyệt") return actual === "BCH Chi đoàn đã duyệt" || actual === "BTV Đoàn khoa đã duyệt";
+  return actual === expected;
 }
 
 async function createUniqueAttendanceCode() {
@@ -73,16 +97,40 @@ export default function ChiDoanDashboard() {
   const loadClassData = async (officer: any) => {
     setLoading(true);
     try {
-      const assignedClass = officer?.studentClass?.trim() || "";
+      // Đọc lại phân công mới nhất từ DB. LocalStorage có thể giữ phiên đăng
+      // nhập cũ trước khi admin gán lớp nên không được dùng làm nguồn duy nhất.
+      let resolvedOfficer = officer;
+      if (officer?.role === "branch_admin" && officer?.username) {
+        const { data: account } = await supabase
+          .from("branch_officers")
+          .select("username,full_name,branch_class")
+          .eq("username", officer.username)
+          .maybeSingle();
+        if (account?.branch_class?.trim()) {
+          resolvedOfficer = {
+            ...officer,
+            username: account.username,
+            fullName: account.full_name || officer.fullName,
+            studentClass: account.branch_class.trim(),
+          };
+          setCurrentOfficer(resolvedOfficer);
+          localStorage.setItem("ctut_current_user", JSON.stringify(resolvedOfficer));
+        }
+      }
+      const assignedClass = resolvedOfficer?.studentClass?.trim() || "";
 
       // Load students
-      let studentQuery = supabase.from("students").select("*").order("full_name", { ascending: true });
-      if (officer?.role !== "super_admin" && assignedClass) {
-        studentQuery = studentQuery.eq("student_class", assignedClass);
-      }
+      // Không dùng eq trực tiếp cho tên lớp vì dữ liệu Excel có thể khác nhau
+      // ở khoảng trắng/Unicode. Lọc lại ở client sau khi chuẩn hóa tên lớp.
+      const studentQuery = supabase.from("students").select("*").order("full_name", { ascending: true });
       const { data: stData, error: stError } = await studentQuery;
       if (stError) console.error("Load students error:", stError.message);
-      if (stData) setStudentsInClass(stData);
+      if (stData) {
+        const visibleStudents = officer?.role === "super_admin" || !assignedClass
+          ? stData
+          : stData.filter((student: any) => normalizeClassName(student.student_class) === normalizeClassName(assignedClass));
+        setStudentsInClass(visibleStudents);
+      }
 
       if (assignedClass) {
         const { data: eventData, error: eventError } = await supabase
@@ -370,12 +418,13 @@ export default function ChiDoanDashboard() {
     return submissionsMap[`${mssv}_${reviewSemester}`];
   };
 
-  const chuaNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Chưa nộp").length;
-  const daNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã nộp").length;
-  const daDuyetCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã duyệt").length;
+  const chuaNopCount = studentsInClass.filter(st => getBranchReviewStatus(getStudentSub(st.mssv)) === "Chưa nộp").length;
+  const daNopCount = studentsInClass.filter(st => getBranchReviewStatus(getStudentSub(st.mssv)) === "Đã nộp").length;
+  const bchDaDuyetCount = studentsInClass.filter(st => getBranchReviewStatus(getStudentSub(st.mssv)) === "BCH Chi đoàn đã duyệt").length;
+  const btvDaDuyetCount = studentsInClass.filter(st => getBranchReviewStatus(getStudentSub(st.mssv)) === "BTV Đoàn khoa đã duyệt").length;
 
   const statusFilteredStudents = studentsInClass.filter(st => {
-    return matchesDRLStatus(getStudentSub(st.mssv), reviewStatusFilter);
+    return matchesBranchReviewStatus(getStudentSub(st.mssv), reviewStatusFilter);
   });
 
   const matchingStudents = searchStudents(statusFilteredStudents, reviewSearch);
@@ -456,7 +505,13 @@ export default function ChiDoanDashboard() {
       alert("Bạn không có quyền chấm điểm cho sinh viên ngoài lớp quản lý!");
       return;
     }
-    if (!confirm(`Xác nhận gửi bảng điểm rèn luyện chính thức (${grandOfficerTotalScore} điểm) về cho sinh viên ${selectedStudent.full_name}?`)) return;
+    if (currentOfficer?.role !== "super_admin" && getDRLStatus(studentSubmission) === "Đã duyệt") {
+      alert("Phiếu đã được BTV Đoàn khoa duyệt chính thức, BCH Chi đoàn không thể chấm lại.");
+      return;
+    }
+    const nextStatus = currentOfficer?.role === "super_admin" ? "Đã duyệt" : "Chờ duyệt Đoàn khoa";
+    const actionLabel = currentOfficer?.role === "super_admin" ? "công bố chính thức" : "duyệt và gửi điểm lên BTV Đoàn khoa";
+    if (!confirm(`Xác nhận ${actionLabel} (${grandOfficerTotalScore} điểm) cho sinh viên ${selectedStudent.full_name}?`)) return;
 
     try {
       const submissionData = {
@@ -468,7 +523,7 @@ export default function ChiDoanDashboard() {
         final_score: Number(grandOfficerTotalScore),
         scores_detail: officerScores,
         proofs_detail: studentSubmission?.proofs_detail || {},
-        status: "Đã duyệt",
+        status: nextStatus,
       };
 
       const { error } = await supabase.from("drl_submissions").upsert([submissionData], { onConflict: "mssv,semester_id" });
@@ -479,7 +534,7 @@ export default function ChiDoanDashboard() {
           ...prev,
           [`${selectedStudent.mssv}_${reviewSemester}`]: submissionData,
         }));
-        alert("Đã gửi điểm rèn luyện chính thức về cho sinh viên thành công!");
+        alert(currentOfficer?.role === "super_admin" ? "Đã gửi điểm rèn luyện chính thức về cho sinh viên thành công!" : "BCH Chi đoàn đã duyệt và gửi điểm lên BTV Đoàn khoa thành công!");
         if (request === reviewRequest.current) {
           handleSelectStudent(selectedStudent);
         }
@@ -701,7 +756,8 @@ export default function ChiDoanDashboard() {
                 <option value="Tất cả">Tất cả ({studentsInClass.length})</option>
                 <option value="Chưa nộp">Chưa nộp ({chuaNopCount})</option>
                 <option value="Đã nộp">Đã nộp phiếu ({daNopCount})</option>
-                <option value="Đã duyệt">Đã duyệt ({daDuyetCount})</option>
+                <option value="BCH Chi đoàn đã duyệt">BCH Chi đoàn đã duyệt ({bchDaDuyetCount})</option>
+                <option value="BTV Đoàn khoa đã duyệt">BTV Đoàn khoa đã duyệt ({btvDaDuyetCount})</option>
               </select>
             </div>
 
@@ -711,7 +767,8 @@ export default function ChiDoanDashboard() {
                 { id: "Tất cả", label: "Tất cả", count: studentsInClass.length },
                 { id: "Chưa nộp", label: "Chưa nộp", count: chuaNopCount },
                 { id: "Đã nộp", label: "Đã nộp", count: daNopCount },
-                { id: "Đã duyệt", label: "Đã duyệt", count: daDuyetCount },
+                { id: "BCH Chi đoàn đã duyệt", label: "BCH Chi đoàn đã duyệt", count: bchDaDuyetCount },
+                { id: "BTV Đoàn khoa đã duyệt", label: "BTV Đoàn khoa đã duyệt", count: btvDaDuyetCount },
               ].map(item => (
                 <button
                   key={item.id}
@@ -752,7 +809,7 @@ export default function ChiDoanDashboard() {
                 )}
                 {matchingStudents.map(st => {
                   const sub = getStudentSub(st.mssv);
-                  const stStatus = getDRLStatus(sub);
+                  const stStatus = getBranchReviewStatus(sub);
                   return (
                     <div
                       key={st.mssv}
@@ -785,7 +842,7 @@ export default function ChiDoanDashboard() {
                       <h2 className="text-sm font-black text-[#004A52] uppercase">
                         Chấm điểm cho: {selectedStudent.full_name}
                       </h2>
-                      <DRLStatusBadge status={getDRLStatus(studentSubmission)} size="sm" />
+                      <DRLStatusBadge status={getBranchReviewStatus(studentSubmission)} size="sm" />
                     </div>
                     <span className="text-xs text-slate-500 font-mono">{selectedStudent.mssv} | {selectedStudent.student_class}</span>
                   </div>
@@ -911,7 +968,7 @@ export default function ChiDoanDashboard() {
                     onClick={handleSendFinalScore}
                     className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow transition uppercase tracking-wider"
                   >
-                    Gửi bảng điểm chính thức về cho sinh viên
+                    {currentOfficer?.role === "super_admin" ? "Gửi bảng điểm chính thức về cho sinh viên" : "Duyệt và gửi lên BTV Đoàn khoa"}
                   </button>
                 </div>
               </>

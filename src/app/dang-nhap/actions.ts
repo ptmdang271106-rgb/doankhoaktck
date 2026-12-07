@@ -4,6 +4,7 @@ import { supabase } from "@/lib/supabase";
 import { createClient } from "@supabase/supabase-js";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { clearUploadSession, startUploadSession } from "@/lib/upload-session";
+import { getOfficerRole, getOfficerScopeLabel } from "@/lib/officer-roles";
 
 function authenticateAdmin(username: string, password: string) {
   const adminUsername = process.env.ADMIN_USERNAME;
@@ -57,11 +58,15 @@ export async function loginWithPassword(username: string, password: string, role
       const { data } = await supabase.from("branch_officers").select("username,full_name,branch_class")
         .eq("username", username).eq("password", password).maybeSingle();
       if (!data) return { error: "Tài khoản hoặc mật khẩu Quản trị viên / Cán bộ không chính xác." };
+      const officerRole = getOfficerRole(data.branch_class);
+      if (officerRole === "faculty_board") {
+        return { error: "Tài khoản BCH Đoàn khoa đã được hủy. Vui lòng liên hệ BTV Đoàn khoa để được cấp tài khoản mới." };
+      }
       user = {
         username: data.username, mssv: data.username.toUpperCase(),
         fullName: data.full_name,
-        studentClass: data.branch_class === "__BAN_BIEN_TAP__" ? "Ban biên tập" : data.branch_class,
-        role: data.branch_class === "__BAN_BIEN_TAP__" ? "content_editor" : "branch_admin",
+        studentClass: getOfficerScopeLabel(data.branch_class),
+        role: officerRole,
       };
     }
     await startUploadSession();
@@ -124,7 +129,7 @@ export async function changeUserPassword(params: {
   }
 
   // 1. Cán bộ Chi đoàn
-  if (role === "branch_admin" || role === "content_editor") {
+  if (role === "branch_admin" || role === "content_editor" || role === "faculty_secretary" || role === "faculty_board") {
     const { data, error } = await supabase
       .from("branch_officers")
       .select("id, password")
@@ -132,7 +137,7 @@ export async function changeUserPassword(params: {
       .maybeSingle();
 
     if (error || !data) {
-      return { error: "Không tìm thấy thông tin tài khoản cán bộ chi đoàn." };
+      return { error: "Không tìm thấy thông tin tài khoản cán bộ." };
     }
     if (data.password !== currentPassword) {
       return { error: "Mật khẩu hiện tại không chính xác." };
@@ -146,7 +151,7 @@ export async function changeUserPassword(params: {
     if (updateError) {
       return { error: "Lỗi cập nhật mật khẩu: " + updateError.message };
     }
-    return { success: true, message: "Đổi mật khẩu Chi đoàn thành công!" };
+    return { success: true, message: "Đổi mật khẩu tài khoản cán bộ thành công!" };
   }
 
   // 2. Sinh viên

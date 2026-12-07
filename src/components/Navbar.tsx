@@ -369,6 +369,8 @@ export default function Navbar() {
                     ? "Admin Tối Cao"
                     : currentUser.role === "content_editor"
                     ? "Ban biên tập"
+                    : currentUser.role === "faculty_secretary"
+                    ? "BTV Đoàn khoa"
                     : currentUser.role === "branch_admin"
                     ? "Cán bộ Chi đoàn"
                     : "Đoàn viên sinh viên"}
@@ -378,9 +380,9 @@ export default function Navbar() {
 
             {/* DANH SÁCH CHỨC NĂNG */}
             <div className="py-1.5 space-y-0.5">
-              {(currentUser.role === "super_admin" || currentUser.role === "admin" || currentUser.role === "content_editor") && (
+              {(currentUser.role === "super_admin" || currentUser.role === "admin" || currentUser.role === "content_editor" || currentUser.role === "faculty_secretary") && (
                 <Link
-                  href={currentUser.role === "content_editor" ? "/admin/bien-tap" : "/admin"}
+                  href={currentUser.role === "content_editor" ? "/admin/bien-tap" : currentUser.role === "faculty_secretary" ? "/admin/doan-khoa" : "/admin"}
                   onClick={() => setIsUserMenuOpen(false)}
                   className="block px-3 py-2 rounded-xl text-slate-700 hover:text-[#007A87] hover:bg-slate-50 font-bold transition-colors"
                 >
@@ -473,11 +475,11 @@ export default function Navbar() {
                 <p className="truncate font-semibold text-slate-600">{currentUser.fullName || currentUser.mssv}</p>
                 <div className="flex w-full flex-nowrap gap-1">
                   <Link
-                    href={currentUser.role === "branch_admin" ? "/admin/chi-doan" : currentUser.role === "content_editor" ? "/admin/bien-tap" : currentUser.role === "super_admin" || currentUser.role === "admin" ? "/admin" : "/tra-cuu"}
+                    href={currentUser.role === "branch_admin" ? "/admin/chi-doan" : currentUser.role === "content_editor" ? "/admin/bien-tap" : currentUser.role === "faculty_secretary" ? "/admin/doan-khoa" : currentUser.role === "super_admin" || currentUser.role === "admin" ? "/admin" : "/tra-cuu"}
                     onClick={() => setIsMobileMenuOpen(false)}
                     className="flex min-h-9 min-w-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#004A52] px-1.5 py-1.5 text-center text-[10px] font-bold leading-tight text-white"
                   >
-                    {currentUser.role === "branch_admin" || currentUser.role === "super_admin" || currentUser.role === "admin" || currentUser.role === "content_editor" ? "Trang quản lý" : "Cổng ĐRL"}
+                    {currentUser.role === "branch_admin" || currentUser.role === "super_admin" || currentUser.role === "admin" || currentUser.role === "content_editor" || currentUser.role === "faculty_secretary" ? "Trang quản lý" : "Cổng ĐRL"}
                   </Link>
                   <button
                     type="button"

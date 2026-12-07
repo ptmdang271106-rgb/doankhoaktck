@@ -126,6 +126,8 @@ function LoginForm() {
         router.push("/admin/chi-doan");
       } else if (result.user.role === "content_editor") {
         router.push("/admin/bien-tap");
+      } else if (result.user.role === "faculty_secretary") {
+        router.push("/admin/doan-khoa");
       } else {
         router.push(loginRole === "admin" ? "/admin" : redirectUrl);
       }
