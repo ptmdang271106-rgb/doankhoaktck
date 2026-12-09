@@ -8,7 +8,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
-import { DRLStatusBadge, getDRLStatus } from "@/components/DRLStatusBadge";
+import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
 import { criterionCode, DRL_SECTIONS_FULL, type DRLCriterionItem } from "@/lib/drl-criteria";
 import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
@@ -98,6 +98,9 @@ export default function CongDRLPage() {
   const [extraPoints, setExtraPoints] = useState<{ [key: string]: number }>({});
 
   const [drlStatus, setDrlStatus] = useState<string>("Chưa nộp");
+  const [savedStatus, setSavedStatus] = useState("Chưa nộp");
+  const drlDisplayStatus = savedStatus === "Đã nộp" && selectedPortal?.branchLocked
+    ? "BCH Chi đoàn đã duyệt" : savedStatus;
   const [finalScore, setFinalScore] = useState<number | null>(null);
 
   const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
@@ -237,14 +240,17 @@ export default function CongDRLPage() {
       setExtraPoints(readExtraPoints(previousScores, criterionProofPoints(proofData || [], itemIdsByCode)));
 
       if (drlData) {
-        setDrlStatus(getDRLStatus(drlData));
-        setFinalScore(drlData.final_score);
+        const status = getDRLStatus(drlData);
+        setDrlStatus(status);
+        setSavedStatus(getDRLWorkflowStatus(drlData));
+        setFinalScore(status === "Đã duyệt" ? drlData.final_score : null);
         for (const [item, value] of Object.entries(drlData.proofs_detail || {})) {
           if (typeof value === "string") proofMap[item] = combineProofs(proofMap[item], value);
         }
         setItemProofs({ ...proofMap });
       } else {
         setDrlStatus("Chưa nộp");
+        setSavedStatus("Chưa nộp");
         setFinalScore(null);
       }
     } catch (e) {
@@ -572,6 +578,8 @@ export default function CongDRLPage() {
         console.error(error);
       } else {
         setDrlStatus("Đã nộp");
+        setSavedStatus("Đã nộp");
+        setFinalScore(null);
         try {
           window.localStorage.removeItem(getDraftKey(currentUser.mssv, selectedSemester));
         } catch {
@@ -685,7 +693,7 @@ export default function CongDRLPage() {
             </span>
             <div className="mt-1.5 flex flex-col items-center gap-1">
               <span className="text-[10px] text-teal-200">Trạng thái ĐRL:</span>
-              <DRLStatusBadge status={drlStatus} size="sm" />
+              <DRLStatusBadge status={drlDisplayStatus} size="sm" />
             </div>
           </div>
         </div>
@@ -945,7 +953,7 @@ export default function CongDRLPage() {
                 </p>
               </div>
               <div className="flex-shrink-0">
-                <DRLStatusBadge status={drlStatus} size="sm" />
+                <DRLStatusBadge status={drlDisplayStatus} size="sm" />
               </div>
             </div>
 
@@ -1130,7 +1138,7 @@ export default function CongDRLPage() {
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 max-w-md mx-auto text-xs space-y-3">
               <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                 <span className="text-slate-600 font-bold">Trạng thái hồ sơ:</span>
-                <DRLStatusBadge status={drlStatus} size="sm" />
+                <DRLStatusBadge status={drlDisplayStatus} size="sm" />
               </div>
               <div className="text-[11px] text-slate-600 leading-relaxed text-left">
                 {drlStatus === "Chưa nộp" && "Bạn chưa gửi phiếu tự chấm điểm rèn luyện cho học kỳ này. Vui lòng chuyển sang Tab 2 để hoàn thành phiếu và nộp minh chứng."}

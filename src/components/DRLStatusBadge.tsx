@@ -5,6 +5,12 @@ export type DRLStatusType = "Chưa nộp" | "Đã nộp" | "Đã duyệt";
 export function getDRLStatus(submission: any): DRLStatusType {
   if (!submission) return "Chưa nộp";
   const st = String(submission.status || "").toLowerCase().trim();
+  // Điểm lớp chấm được lưu tạm trong final_score khi BCH Chi đoàn gửi lên
+  // BTV. Trạng thái chờ duyệt phải được ưu tiên hơn việc final_score có giá trị.
+  if (st.includes("chờ duyệt") || st.includes("cho duyet")) return "Đã nộp";
+  // Khi sinh viên nộp lại, trạng thái Đã nộp luôn thắng final_score cũ
+  // (tránh hiển thị lại điểm đã duyệt trước đó).
+  if (st === "đã nộp" || st.includes("đã nộp")) return "Đã nộp";
   if (
     st === "đã duyệt" ||
     st.includes("đã duyệt") ||
@@ -17,6 +23,15 @@ export function getDRLStatus(submission: any): DRLStatusType {
   }
   if (!st || st === "chưa nộp") return "Chưa nộp";
   return "Đã nộp";
+}
+
+export function getDRLWorkflowStatus(submission: { status?: unknown; final_score?: unknown } | null | undefined, branchSent = false) {
+  const rawStatus = String(submission?.status || "").toLowerCase();
+  const status = getDRLStatus(submission);
+  if (rawStatus.includes("chờ duyệt") || rawStatus.includes("cho duyet") || (branchSent && status === "Đã nộp")) {
+    return "BCH Chi đoàn đã duyệt";
+  }
+  return status === "Đã duyệt" ? "BTV Đoàn khoa đã duyệt" : status;
 }
 
 export function matchesDRLStatus(submission: any, expected: string) {
@@ -35,8 +50,11 @@ export function DRLStatusBadge({
   status: DRLStatusType | string;
   size?: "sm" | "md" | "lg";
 }) {
+  const rawLabel = String(status || "");
+  const isBranchApproved = rawLabel.toLowerCase().includes("bch") && rawLabel.toLowerCase().includes("duyệt");
+  const isFacultyApproved = rawLabel.toLowerCase().includes("btv") && rawLabel.toLowerCase().includes("duyệt");
   const norm =
-    status === "Đã duyệt" || String(status).toLowerCase().includes("duyệt")
+    isBranchApproved || isFacultyApproved || status === "Đã duyệt" || String(status).toLowerCase().includes("duyệt")
       ? "Đã duyệt"
       : status === "Chưa nộp" || String(status).toLowerCase().includes("chưa nộp")
       ? "Chưa nộp"
@@ -53,10 +71,10 @@ export function DRLStatusBadge({
   if (norm === "Đã duyệt") {
     return (
       <span
-        className={`inline-flex items-center gap-1.5 rounded-full font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap ${sizeClasses}`}
+        className={`inline-flex items-center gap-1.5 rounded-full font-bold ${isBranchApproved ? "bg-amber-100 text-amber-800 border-amber-300" : "bg-emerald-100 text-emerald-800 border-emerald-300"} border shadow-2xs whitespace-nowrap ${sizeClasses}`}
       >
-        <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-        Đã duyệt
+        <span className={`w-2 h-2 rounded-full ${isBranchApproved ? "bg-amber-500" : "bg-emerald-500"}`}></span>
+        {isBranchApproved ? "BCH Chi đoàn đã duyệt" : isFacultyApproved ? "BTV Đoàn khoa đã duyệt" : "Đã duyệt"}
       </span>
     );
   }

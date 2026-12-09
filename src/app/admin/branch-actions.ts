@@ -4,6 +4,7 @@ import { currentStaff, staffDatabase } from "@/lib/staff-session";
 import { branchRanks, isSpecialStaffGroup, manageableBranchRanks, semesterBoundary, type BranchRank, type BranchSubmittedScore } from "@/lib/branch-workflow";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { generateCtuetEmail } from "@/lib/student-email";
+import { canApproveFacultyDrl, canRevokeFacultyBoard, OFFICER_SENTINELS } from "@/lib/officer-roles";
 
 const missingDatabase = {
   data: undefined,
@@ -42,6 +43,7 @@ export async function saveBranchOfficer(input: {
     (user.role !== "branch_admin" || user.studentClass !== branch || !manageableBranchRanks[user.branchRank].includes(input.rank)))) {
     return { error: "Bạn không có quyền quản lý tài khoản này." };
   }
+  if (branch === OFFICER_SENTINELS.facultyBoard) return { error: "Không thể tạo hoặc sửa tài khoản BCH Đoàn khoa đã vô hiệu hóa." };
   if (!branch || !input.username.trim() || !input.fullName.trim() || !Object.prototype.hasOwnProperty.call(branchRanks, input.rank) ||
     ((!input.id || input.password) && input.password.trim().length < 4)) {
     return { error: "Vui lòng nhập đủ thông tin. Mật khẩu cần ít nhất 4 ký tự." };
@@ -77,6 +79,26 @@ export async function deleteBranchOfficer(id: number, branch: string) {
   if (user.role === "branch_admin") query = query.in("branch_rank", manageableBranchRanks[user.branchRank]);
   const { error } = await query.select("id").single();
   return error ? { error: error.message } : { error: undefined };
+}
+
+export async function listLegacyFacultyBoardAccounts() {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  if (!canApproveFacultyDrl(user?.role)) return { error: "Bạn không có quyền xem tài khoản BCH Đoàn khoa." };
+  const { data, error } = await staffDatabase().from("branch_officers").select("id,username,full_name")
+    .eq("branch_class", OFFICER_SENTINELS.facultyBoard).order("username");
+  return error ? { error: error.message } : { data };
+}
+
+export async function revokeLegacyFacultyBoardAccount(id: number) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  if (!canRevokeFacultyBoard(user?.role, OFFICER_SENTINELS.facultyBoard)) {
+    return { error: "Bạn không có quyền thu hồi tài khoản BCH Đoàn khoa." };
+  }
+  const { error } = await staffDatabase().from("branch_officers").delete()
+    .eq("id", id).eq("branch_class", OFFICER_SENTINELS.facultyBoard);
+  return { error: error?.message };
 }
 
 export async function saveDrlSemester(input: { id: string; title: string; start_date: string; end_date: string }) {
@@ -176,7 +198,7 @@ export async function changeBranchReview(input: {
   const user = await currentStaff();
   const facultyApproval = input.action === "approve" || input.action === "approve_student";
   if (!user ||
-      (facultyApproval && ((user.role !== "super_admin" && user.role !== "faculty_reviewer") || !input.branch)) ||
+      (facultyApproval && (!canApproveFacultyDrl(user.role) || !input.branch)) ||
       (input.action === "approve_student" && !input.mssv) ||
       (input.action === "send" && (user.role !== "branch_admin" || user.branchRank !== "secretary")) ||
       (input.action === "grade" && (user.role !== "branch_admin" || !input.mssv || !input.scores))) {

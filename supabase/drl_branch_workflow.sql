@@ -11,6 +11,14 @@ alter table public.drl_submissions add column if not exists branch_score numeric
   add column if not exists branch_scores_detail jsonb,
   add column if not exists submission_revision bigint not null default 0;
 
+-- Chuyển điểm BCH đã lưu theo định dạng cũ sang cột chấm của chi đoàn.
+update public.drl_submissions
+set branch_score = coalesce(branch_score, final_score),
+    branch_scores_detail = coalesce(branch_scores_detail, scores_detail::jsonb - 'extraPoints'),
+    final_score = null,
+    status = 'Đã nộp'
+where lower(btrim(status)) in ('chờ duyệt đoàn khoa', 'cho duyet doan khoa');
+
 create table if not exists public.staff_settings (key text primary key, value text not null);
 alter table public.staff_settings enable row level security;
 revoke all on public.staff_settings from anon, authenticated;
@@ -344,7 +352,7 @@ grant select, insert on public.site_settings to service_role;
 create or replace function public.delete_drl_branch(p_class text, p_delete_officers boolean)
 returns void language plpgsql security definer set search_path = public as $$
 begin
-  if coalesce(btrim(p_class), '') in ('', '__BAN_BIEN_TAP__') then
+  if coalesce(btrim(p_class), '') in ('', '__BAN_BIEN_TAP__', '__BTV_DOAN_KHOA__', '__DOAN_KHOA_BI_THU__', '__DOAN_KHOA_BCH__') then
     raise exception 'Tên chi đoàn không hợp lệ.';
   end if;
 

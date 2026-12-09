@@ -2,7 +2,8 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { editorialBranch, facultyBranch, type BranchRank } from "./branch-workflow";
+import type { BranchRank } from "./branch-workflow";
+import { getOfficerRole } from "./officer-roles";
 
 const cookieName = "ctut_staff_session";
 const maxAge = 7 * 24 * 60 * 60;
@@ -47,9 +48,10 @@ export async function currentStaff() {
   const { data, error } = await staffDatabase().from("branch_officers")
     .select("username,full_name,branch_class,branch_rank,password").eq("id", officerId).eq("username", username).maybeSingle();
   if (error) throw error;
-  if (!data || data.branch_class === editorialBranch ||
-    credential !== signature(JSON.stringify([officerId, data.password])).toString("hex")) return null;
-  if (data.branch_class === facultyBranch) {
+  if (!data || credential !== signature(JSON.stringify([officerId, data.password])).toString("hex")) return null;
+  const role = getOfficerRole(data.branch_class);
+  if (role === "content_editor" || role === "faculty_board") return null;
+  if (role === "faculty_reviewer") {
     return { role: "faculty_reviewer" as const, username: data.username as string, fullName: data.full_name as string };
   }
   return {

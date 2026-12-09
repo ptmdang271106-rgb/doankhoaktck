@@ -3,7 +3,10 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { endImageSession } from "@/app/dang-nhap/actions";
-import { changeBranchReview, getApprovedBranchScores, getBranchReviews } from "./branch-actions";
+import {
+  changeBranchReview, getApprovedBranchScores, getBranchReviews,
+  listLegacyFacultyBoardAccounts, revokeLegacyFacultyBoardAccount,
+} from "./branch-actions";
 import FacultyMembers from "./FacultyMembers";
 import FacultySubmissionDialog from "./FacultySubmissionDialog";
 import type { BranchSubmittedScore as Score } from "@/lib/branch-workflow";
@@ -23,6 +26,49 @@ export async function approvedScoreFile(semester: string) {
   xlsx.utils.book_append_sheet(workbook, xlsx.utils.json_to_sheet(rows), "Điểm rèn luyện");
   const filename = [semester, review.branch_class].join("-").replace(/[<>:"/\\|?*]/g, "-");
   xlsx.writeFile(workbook, "diem-ren-luyen-" + filename + ".xlsx");
+}
+
+async function exportFacultyScores(reviews: Review[], semester: string) {
+  const xlsx = await import("xlsx");
+  const workbook = xlsx.utils.book_new();
+  const groups = reviews.map((review) => {
+    const approved = new Set<string>(review.approved_mssvs);
+    const roster = [...review.scores as Score[]].sort((a, b) => {
+      const aName = a.name?.trim().split(/\s+/).at(-1) ?? "";
+      const bName = b.name?.trim().split(/\s+/).at(-1) ?? "";
+      return aName.localeCompare(bName, "vi", { sensitivity: "base" }) || a.name.localeCompare(b.name, "vi");
+    });
+    return {
+      branch: review.branch_class,
+      rows: roster.map((score) => ({
+        "MSSV": score.mssv,
+        "Họ tên": score.name,
+        "Chi đoàn": review.branch_class,
+        "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
+        "Điểm tự chấm": score.selfScore,
+        "Điểm chi đoàn": score.score,
+        "Điểm BTV duyệt": review.approved_at || approved.has(score.mssv) ? score.score : "",
+        "Chi tiết": score.details ?? {},
+      })),
+    };
+  });
+
+  const overview = groups.flatMap(({ rows }) => rows.map(({ "Chi tiết": details, ...row }) => row));
+  xlsx.utils.book_append_sheet(workbook, xlsx.utils.json_to_sheet(overview), "Tổng hợp ĐRL");
+  const usedNames = new Set(["tổng hợp đrl"]);
+  for (const { branch, rows } of groups) {
+    const base = branch.replace(/[\\/?:*\[\]]/g, " ").replace(/^'+|'+$/g, "").trim().slice(0, 31) || "Chi đoàn";
+    let name = base;
+    for (let index = 2; usedNames.has(name.toLowerCase()); index++) {
+      const suffix = ` (${index})`;
+      name = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    usedNames.add(name.toLowerCase());
+    const sheet = xlsx.utils.json_to_sheet(rows.map(({ "Chi tiết": details, ...row }) => ({ ...row, ...details })));
+    xlsx.utils.book_append_sheet(workbook, sheet, name);
+  }
+  const filename = semester.replace(/[<>:"/\\|?*]/g, "-");
+  xlsx.writeFile(workbook, `diem-drl-${filename}-toan-khoa.xlsx`);
 }
 
 export function useBranchReviews(semester: string, refresh = 0) {
@@ -47,6 +93,7 @@ export function FacultyReviews({ semester, onApproved }: {
   const result = useBranchReviews(semester, refresh);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [selected, setSelected] = useState<{ branch: string; mssv: string } | null>(null);
 
   async function approve(branch: string, member?: Score) {
@@ -72,9 +119,27 @@ export function FacultyReviews({ semester, onApproved }: {
     }
   }
 
+  async function exportAll() {
+    if (!result?.data?.length) return;
+    setExporting(true);
+    setError("");
+    try {
+      await exportFacultyScores(result.data, semester);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không xuất được bảng điểm toàn khoa.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <section className="mb-4 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-slate-800">
-      <h2 className="text-sm font-bold text-[#004A52]">Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-bold text-[#004A52]">Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa</h2>
+        <button type="button" disabled={exporting || !result?.data?.length} onClick={exportAll} className="rounded-lg border border-teal-200 px-3 py-2 text-xs font-bold text-teal-800 disabled:opacity-50">
+          {exporting ? "Đang xuất..." : "Xuất ĐRL toàn khoa"}
+        </button>
+      </div>
       {(error || result?.error) && <p role="alert" className="text-xs text-red-700">{error || result?.error}</p>}
       {result?.data?.length === 0 && <p className="text-xs text-slate-500">Học kỳ này chưa có chi đoàn gửi bảng điểm.</p>}
       {result?.data?.map((review) => {
@@ -117,11 +182,58 @@ export function FacultyReviews({ semester, onApproved }: {
   );
 }
 
+function LegacyFacultyAccounts() {
+  const [accounts, setAccounts] = useState<Awaited<ReturnType<typeof listLegacyFacultyBoardAccounts>>["data"]>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    listLegacyFacultyBoardAccounts().then((result) => {
+      if (active) {
+        setAccounts(result.data);
+        setError(result.error || "");
+      }
+    }).catch(() => { if (active) setError("Không tải được tài khoản BCH Đoàn khoa cũ."); });
+    return () => { active = false; };
+  }, []);
+
+  async function revoke(id: number, username: string) {
+    if (!confirm(`Thu hồi tài khoản BCH Đoàn khoa "${username}"?`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await revokeLegacyFacultyBoardAccount(id);
+      if (result.error) setError(result.error);
+      else setAccounts((values) => values?.filter((account) => account.id !== id));
+    } catch {
+      setError("Không thu hồi được tài khoản.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800">
+      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {accounts?.length === 0 && <p className="text-slate-600">Không còn tài khoản BCH Đoàn khoa cũ.</p>}
+      <ul className="divide-y divide-slate-100">
+        {accounts?.map((account) => (
+          <li key={account.id} className="flex items-center justify-between gap-3 py-2">
+            <span>{account.full_name} · {account.username}</span>
+            <button type="button" disabled={busy} onClick={() => revoke(account.id, account.username)} className="text-xs font-bold text-red-700 disabled:opacity-50">Thu hồi</button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function FacultyReviewWorkspace({ semesters, loadError }: {
   semesters: { id: string; title: string }[]; loadError?: string;
 }) {
   const router = useRouter();
-  const [section, setSection] = useState<"review" | "members">("review");
+  const [section, setSection] = useState<"review" | "members" | "legacy">("review");
   const [semester, setSemester] = useState(semesters[0]?.id ?? "");
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
@@ -146,11 +258,14 @@ export function FacultyReviewWorkspace({ semesters, loadError }: {
         <nav aria-label="Chức năng BTV Đoàn khoa" className="flex flex-wrap gap-2">
           <button type="button" aria-pressed={section === "review"} onClick={() => setSection("review")} className={`rounded-lg px-3 py-2 text-xs font-bold ${section === "review" ? "bg-[#007A87] text-white" : "bg-white text-[#007A87]"}`}>Duyệt điểm</button>
           <button type="button" aria-pressed={section === "members"} onClick={() => setSection("members")} className={`rounded-lg px-3 py-2 text-xs font-bold ${section === "members" ? "bg-[#007A87] text-white" : "bg-white text-[#007A87]"}`}>Quản lý đoàn viên</button>
+          <button type="button" aria-pressed={section === "legacy"} onClick={() => setSection("legacy")} className={`rounded-lg px-3 py-2 text-xs font-bold ${section === "legacy" ? "bg-[#007A87] text-white" : "bg-white text-[#007A87]"}`}>Tài khoản BCH cũ</button>
         </nav>
         <button type="button" disabled={loggingOut} onClick={logout} className="rounded-lg bg-red-50 px-3 py-2 text-xs font-bold text-red-700 disabled:opacity-50">Đăng xuất</button>
       </div>
       {logoutError && <p role="alert" className="mb-3 text-sm text-red-700">{logoutError}</p>}
-      {section === "members" ? <FacultyMembers /> : (
+      {section === "members" && <FacultyMembers />}
+      {section === "legacy" && <LegacyFacultyAccounts />}
+      {section === "review" && (
         <>
           <label className="mb-4 flex items-center gap-2 text-xs font-bold text-[#004A52]">
             Học kỳ

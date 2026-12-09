@@ -1,5 +1,6 @@
 "use client";
 
+import { isFacultyOfficerRole } from "@/lib/officer-roles";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
@@ -369,7 +370,7 @@ export default function Navbar() {
                     ? "Admin Tối Cao"
                     : currentUser.role === "content_editor"
                     ? "Ban biên tập"
-                    : currentUser.role === "faculty_reviewer"
+                    : isFacultyOfficerRole(currentUser.role)
                     ? "BTV Đoàn khoa"
                     : currentUser.role === "branch_admin"
                     ? "Cán bộ Chi đoàn"
@@ -400,7 +401,7 @@ export default function Navbar() {
                 </Link>
               )}
 
-              {currentUser.role === "faculty_reviewer" && (
+              {isFacultyOfficerRole(currentUser.role) && (
                 <Link
                   href="/admin/btv"
                   onClick={() => setIsUserMenuOpen(false)}
@@ -485,11 +486,11 @@ export default function Navbar() {
                 <p className="truncate font-semibold text-slate-600">{currentUser.fullName || currentUser.mssv}</p>
                 <div className="flex w-full flex-nowrap gap-1">
                   <Link
-                    href={currentUser.role === "branch_admin" ? "/admin/chi-doan" : currentUser.role === "faculty_reviewer" ? "/admin/btv" : currentUser.role === "content_editor" ? "/admin/bien-tap" : currentUser.role === "super_admin" || currentUser.role === "admin" ? "/admin" : "/tra-cuu"}
+                    href={currentUser.role === "branch_admin" ? "/admin/chi-doan" : isFacultyOfficerRole(currentUser.role) ? "/admin/btv" : currentUser.role === "content_editor" ? "/admin/bien-tap" : currentUser.role === "super_admin" || currentUser.role === "admin" ? "/admin" : "/tra-cuu"}
                     onClick={() => setIsMobileMenuOpen(false)}
                     className="flex min-h-9 min-w-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#004A52] px-1.5 py-1.5 text-center text-[10px] font-bold leading-tight text-white"
                   >
-                    {currentUser.role === "branch_admin" || currentUser.role === "super_admin" || currentUser.role === "admin" || currentUser.role === "content_editor" || currentUser.role === "faculty_reviewer" ? "Trang quản lý" : "Cổng ĐRL"}
+                    {currentUser.role === "branch_admin" || currentUser.role === "super_admin" || currentUser.role === "admin" || currentUser.role === "content_editor" || isFacultyOfficerRole(currentUser.role) ? "Trang quản lý" : "Cổng ĐRL"}
                   </Link>
                   <button
                     type="button"

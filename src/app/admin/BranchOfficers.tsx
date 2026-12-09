@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { deleteBranchOfficer, listBranchOfficers, saveBranchOfficer } from "./branch-actions";
+import { getOfficerRole } from "@/lib/officer-roles";
 import { branchRanks, editorialBranch, facultyBranch, isSpecialStaffGroup, manageableBranchRanks, type BranchRank } from "@/lib/branch-workflow";
 
 const emptyForm = { username: "", fullName: "", password: "", rank: "member" as BranchRank };
@@ -53,7 +54,9 @@ export default function BranchOfficers({ branch, administrator = false, rank = "
     }
   }
 
-  const visible = accounts?.filter((account) => account.branch_class?.trim() === branch)
+  const visible = accounts?.filter((account) => branch === facultyBranch
+    ? getOfficerRole(account.branch_class) === "faculty_reviewer"
+    : account.branch_class?.trim() === branch)
     .sort((a, b) => rankOrder.indexOf(a.branch_rank) - rankOrder.indexOf(b.branch_rank));
   const field = "w-full rounded-xl border border-slate-300 px-3 py-2 text-xs";
   const deletePermission = rank === "secretary" ? "Bí thư được xóa tài khoản Phó Bí thư và Ủy viên."
@@ -69,7 +72,8 @@ export default function BranchOfficers({ branch, administrator = false, rank = "
       {(administrator || editing !== undefined) && (
         <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => {
           event.preventDefault();
-          void mutate(() => saveBranchOfficer({ ...form, id: editing, branch }));
+          const currentBranch = visible?.find((account) => account.id === editing)?.branch_class ?? branch;
+          void mutate(() => saveBranchOfficer({ ...form, id: editing, branch: currentBranch }));
         }}>
           <label className="text-xs font-semibold">Tên tài khoản
             <input className={field} required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
@@ -112,7 +116,7 @@ export default function BranchOfficers({ branch, administrator = false, rank = "
                   disabled={busy || !canManage}
                   className="text-red-700 disabled:text-slate-400"
                   onClick={() => {
-                    if (confirm("Xóa tài khoản " + account.username + "?")) void mutate(() => deleteBranchOfficer(account.id, branch));
+                    if (confirm("Xóa tài khoản " + account.username + "?")) void mutate(() => deleteBranchOfficer(account.id, account.branch_class));
                   }}
                 >
                   Xóa tài khoản

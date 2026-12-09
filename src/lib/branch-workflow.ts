@@ -1,3 +1,5 @@
+import { getOfficerAccountType, OFFICER_SENTINELS } from "./officer-roles";
+
 export const branchRanks = {
   secretary: "Bí thư",
   deputy: "Phó Bí thư",
@@ -20,11 +22,11 @@ export type BranchSubmittedScore = {
   details: Record<string, number>;
 };
 
-export const editorialBranch = "__BAN_BIEN_TAP__";
-export const facultyBranch = "__BTV_DOAN_KHOA__";
+export const editorialBranch = OFFICER_SENTINELS.contentEditor;
+export const facultyBranch = OFFICER_SENTINELS.facultyBtv;
 
 export function isSpecialStaffGroup(value: string) {
-  return value === editorialBranch || value === facultyBranch;
+  return getOfficerAccountType(value) !== "branch";
 }
 export const branchReviewDuration = 48 * 60 * 60 * 1000;
 

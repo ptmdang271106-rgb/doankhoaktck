@@ -11,7 +11,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ProofLinks } from "@/components/ProofLinks";
 import { searchStudents } from "@/lib/student-search";
-import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
+import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
 import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { getEventQr } from "@/lib/event-qr";
 
@@ -435,9 +435,11 @@ export default function ChiDoanDashboard() {
     : gradedCount < daNopCount ? "Hãy lưu điểm cho các phiếu đã nộp trước khi gửi."
     : "";
 
-  const statusFilteredStudents = studentsInClass.filter(st => {
-    return matchesDRLStatus(getStudentSub(st.mssv), reviewStatusFilter);
-  });
+  const reviewStatus = (submission: any) => getDRLWorkflowStatus(submission, Boolean(branchReview));
+  const statusFilteredStudents = studentsInClass.filter((student) =>
+    reviewStatusFilter === "Tất cả" || reviewStatus(getStudentSub(student.mssv)) === reviewStatusFilter
+  );
+  const branchApprovedCount = studentsInClass.filter((student) => reviewStatus(getStudentSub(student.mssv)) === "BCH Chi đoàn đã duyệt").length;
 
   const matchingStudents = searchStudents(statusFilteredStudents, reviewSearch);
 
@@ -783,8 +785,9 @@ export default function ChiDoanDashboard() {
               >
                 <option value="Tất cả">Tất cả ({studentsInClass.length})</option>
                 <option value="Chưa nộp">Chưa nộp ({chuaNopCount})</option>
-                <option value="Đã nộp">Đã nộp phiếu ({daNopCount})</option>
-                <option value="Đã duyệt">Đã duyệt ({daDuyetCount})</option>
+                <option value="Đã nộp">Đã nộp phiếu ({daNopCount - branchApprovedCount})</option>
+                <option value="BCH Chi đoàn đã duyệt">BCH Chi đoàn đã duyệt ({branchApprovedCount})</option>
+                <option value="BTV Đoàn khoa đã duyệt">BTV Đoàn khoa đã duyệt ({daDuyetCount})</option>
               </select>
             </div>
 
@@ -793,8 +796,9 @@ export default function ChiDoanDashboard() {
               {[
                 { id: "Tất cả", label: "Tất cả", count: studentsInClass.length },
                 { id: "Chưa nộp", label: "Chưa nộp", count: chuaNopCount },
-                { id: "Đã nộp", label: "Đã nộp", count: daNopCount },
-                { id: "Đã duyệt", label: "Đã duyệt", count: daDuyetCount },
+                { id: "Đã nộp", label: "Đã nộp", count: daNopCount - branchApprovedCount },
+                { id: "BCH Chi đoàn đã duyệt", label: "BCH Chi đoàn đã duyệt", count: branchApprovedCount },
+                { id: "BTV Đoàn khoa đã duyệt", label: "BTV Đoàn khoa đã duyệt", count: daDuyetCount },
               ].map(item => (
                 <button
                   key={item.id}
@@ -835,7 +839,7 @@ export default function ChiDoanDashboard() {
                 )}
                 {matchingStudents.map(st => {
                   const sub = getStudentSub(st.mssv);
-                  const stStatus = getDRLStatus(sub);
+                  const stStatus = reviewStatus(sub);
                   return (
                     <div
                       key={st.mssv}
@@ -869,7 +873,7 @@ export default function ChiDoanDashboard() {
                       <h2 className="text-sm font-black text-[#004A52] uppercase">
                         Chấm điểm cho: {selectedStudent.full_name}
                       </h2>
-                      <DRLStatusBadge status={getDRLStatus(studentSubmission)} size="sm" />
+                      <DRLStatusBadge status={reviewStatus(studentSubmission)} size="sm" />
                     </div>
                     <span className="text-xs text-slate-500 font-mono">{selectedStudent.mssv} | {selectedStudent.student_class}</span>
                   </div>
