@@ -93,10 +93,21 @@ export async function saveDrlSemester(input: { id: string; title: string; start_
 export async function closeDrlSemester(id: string) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
-  if (user?.role !== "super_admin") return { error: "Vui lòng đăng nhập lại bằng tài khoản quản trị." };
-  const { error } = await staffDatabase().from("drl_semesters")
-    .update({ is_active: false, closed_at: new Date().toISOString() }).eq("id", id).eq("is_active", true);
-  return error ? { error: error.message } : { error: undefined };
+  if (user?.role !== "super_admin") return { error: "Hãy đăng nhập lại bằng tài khoản quản trị viên cao nhất để khóa cổng." };
+
+  const db = staffDatabase();
+  const columns = "id,is_active,closed_at";
+  const { data, error } = await db.from("drl_semesters")
+    .update({ is_active: false, closed_at: new Date().toISOString() })
+    .eq("id", id).eq("is_active", true).select(columns).maybeSingle();
+  if (error) return { error: "Không khóa được cổng: " + error.message };
+  if (data && data.is_active === false) return { data };
+
+  const current = await db.from("drl_semesters").select(columns).eq("id", id).maybeSingle();
+  if (current.error) return { error: "Không kiểm tra được trạng thái cổng: " + current.error.message };
+  if (current.data?.is_active === false) return { data: current.data };
+  if (!current.data) return { error: "Không tìm thấy học kỳ cần khóa." };
+  return { error: "Cổng vẫn đang mở. Vui lòng thử khóa lại." };
 }
 
 export async function getBranchReviews(semester: string) {

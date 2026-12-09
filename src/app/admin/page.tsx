@@ -3,7 +3,7 @@
 import BranchOfficers from "./BranchOfficers";
 import { FacultyReviews } from "./BranchReviews";
 import { closeDrlSemester, createBranch, deleteBranch, deleteBranchMember, listBranchOfficers, renameBranch, replaceBranchMembers, saveDrlSemester, updateBranchMember, upsertBranchMembers } from "./branch-actions";
-import { editorialBranch, facultyBranch, isSpecialStaffGroup, semesterCloseTime } from "@/lib/branch-workflow";
+import { editorialBranch, facultyBranch, isSpecialStaffGroup, semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
 import { endImageSession } from "@/app/dang-nhap/actions";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
@@ -188,6 +188,8 @@ export default function AdminDashboard() {
   const [semTitle, setSemTitle] = useState("");
   const [semStart, setSemStart] = useState("");
   const [semEnd, setSemEnd] = useState("");
+  const [closingSemester, setClosingSemester] = useState("");
+  const [semesterNotice, setSemesterNotice] = useState<{ type: "success" | "error"; text: string }>();
 
   // State chấm điểm
   const [savedClasses, setSavedClasses] = useState<string[]>([]);
@@ -703,11 +705,23 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleCloseSemester = async (id: string) => {
-    if (!confirm("Khóa cổng nộp phiếu và bắt đầu 48 giờ chấm điểm cho chi đoàn?")) return;
-    const { error } = await closeDrlSemester(id);
-    if (error) return alert(error);
-    await fetchAllData();
+  const handleCloseSemester = async (id: string, title: string) => {
+    if (closingSemester || !confirm(`Khóa cổng nộp phiếu của "${title}"? Chi đoàn còn 48 giờ để chấm các phiếu đã nộp.`)) return;
+    setSemesterNotice(undefined);
+    setClosingSemester(id);
+    try {
+      const { data, error } = await closeDrlSemester(id);
+      if (!data) {
+        setSemesterNotice({ type: "error", text: error || "Không xác nhận được cổng đã khóa." });
+        return;
+      }
+      setSemesters((rows) => rows.map((row) => row.id === data.id ? { ...row, ...data } : row));
+      setSemesterNotice({ type: "success", text: `Đã khóa cổng nộp phiếu của "${title}".` });
+    } catch (err) {
+      setSemesterNotice({ type: "error", text: err instanceof Error ? err.message : "Không khóa được cổng. Vui lòng thử lại." });
+    } finally {
+      setClosingSemester("");
+    }
   };
 
   const handleSelectStudentForReview = async (st: any) => {
@@ -2319,6 +2333,12 @@ export default function AdminDashboard() {
 
             <div className="lg:col-span-7 bg-white p-3.5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm">
               <h2 className="text-base font-bold text-[#004A52] mb-4">Danh sách các học kỳ ({semesters.length})</h2>
+              <p className="text-xs text-slate-600">Khóa cổng theo từng học kỳ.</p>
+              {semesterNotice && (
+                <p role={semesterNotice.type === "error" ? "alert" : "status"} className={`text-xs font-semibold ${semesterNotice.type === "error" ? "text-red-700" : "text-teal-700"}`}>
+                  {semesterNotice.text}
+                </p>
+              )}
               {semesters.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4">Chưa có học kỳ nào.</p>
               ) : (
@@ -2333,26 +2353,32 @@ export default function AdminDashboard() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {semesters.map((s) => (
-                        <tr key={s.id} className="hover:bg-slate-50">
-                          <td className="p-2.5 font-bold text-slate-800">{s.title}</td>
-                          <td className="p-2.5 text-slate-500 font-mono text-[11px]">{s.start_date} đến {s.end_date}</td>
-                          <td className="p-2.5 text-center">
-                            <span className={`px-2.5 py-1 rounded-full font-bold text-[10px] ${s.is_active && Date.now() < semesterCloseTime(s) ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                              {s.is_active && Date.now() < semesterCloseTime(s) ? "ĐANG MỞ" : "ĐÃ ĐÓNG"}
-                            </span>
-                          </td>
-                          <td className="p-2.5 text-center">
-                            <button
-                              onClick={() => handleCloseSemester(s.id)}
-                              disabled={!s.is_active || Date.now() >= semesterCloseTime(s)}
-                              className={`px-3 py-1.5 rounded-lg font-bold text-[11px] text-white ${s.is_active ? "bg-red-500 hover:bg-red-600" : "bg-emerald-600 hover:bg-emerald-700"}`}
-                            >
-                              {s.is_active && Date.now() < semesterCloseTime(s) ? "Khóa cổng" : "Đã khóa"}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {semesters.map((s) => {
+                        const now = Date.now();
+                        const locked = !s.is_active || Boolean(s.closed_at) || now >= semesterCloseTime(s);
+                        const scheduled = !locked && now < semesterBoundary(s.start_date);
+                        return (
+                          <tr key={s.id} className="hover:bg-slate-50">
+                            <td className="p-2.5 font-bold text-slate-800">{s.title}</td>
+                            <td className="p-2.5 text-slate-500 font-mono text-[11px]">{s.start_date} đến {s.end_date}</td>
+                            <td className="p-2.5 text-center">
+                              <span className={`px-2.5 py-1 rounded-full font-bold text-[10px] ${locked ? "bg-red-100 text-red-700" : scheduled ? "bg-amber-100 text-amber-800" : "bg-green-100 text-green-700"}`}>
+                                {locked ? "ĐÃ KHÓA" : scheduled ? "CHƯA ĐẾN NGÀY MỞ" : "ĐANG MỞ"}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleCloseSemester(s.id, s.title)}
+                                disabled={locked || Boolean(closingSemester)}
+                                className="rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-red-700 disabled:bg-slate-100 disabled:text-slate-600"
+                              >
+                                {closingSemester === s.id ? "Đang khóa..." : locked ? "Đã khóa" : "Khóa cổng"}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
