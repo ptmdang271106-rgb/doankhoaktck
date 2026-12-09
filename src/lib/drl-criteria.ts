@@ -1,5 +1,10 @@
 import { EVALUATION_DATA } from "./evaluation-data";
 
+export function criterionCode(itemId: string) {
+  const [section, item] = itemId.split("_");
+  return `${["I", "II", "III", "IV", "V"][Number(section) - 1]}.${item}`;
+}
+
 export interface DRLCriterionItem {
   id: string;
   title: string;

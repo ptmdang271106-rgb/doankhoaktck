@@ -5,6 +5,10 @@ import { createClient } from "@supabase/supabase-js";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { clearUploadSession, startUploadSession } from "@/lib/upload-session";
 
+import { clearStaffSession, staffDatabase, startStaffSession } from "@/lib/staff-session";
+
+import { editorialBranch, facultyBranch } from "@/lib/branch-workflow";
+
 function authenticateAdmin(username: string, password: string) {
   const adminUsername = process.env.ADMIN_USERNAME;
   const adminPassword = process.env.ADMIN_PASSWORD;
@@ -36,9 +40,9 @@ export async function loginWithPassword(username: string, password: string, role
     let user = authenticateAdmin(username, password);
     if (!user) {
       const adminUsername = process.env.ADMIN_USERNAME;
-      if (adminUsername && username.toLowerCase() === adminUsername.toLowerCase()) {
-        const { data: settingData } = await supabase
-          .from("site_settings")
+      if (process.env.SUPABASE_SERVICE_ROLE_KEY && adminUsername && username.toLowerCase() === adminUsername.toLowerCase()) {
+        const { data: settingData } = await staffDatabase()
+          .from("staff_settings")
           .select("value")
           .eq("key", "admin_custom_password")
           .maybeSingle();
@@ -53,17 +57,21 @@ export async function loginWithPassword(username: string, password: string, role
         }
       }
     }
+    let officerId: string | undefined;
     if (!user) {
-      const { data } = await supabase.from("branch_officers").select("username,full_name,branch_class")
+      if (!process.env.SUPABASE_SERVICE_ROLE_KEY) return { error: "Máy chủ chưa cấu hình tài khoản cán bộ." };
+      const { data } = await staffDatabase().from("branch_officers").select("id,username,full_name,branch_class")
         .eq("username", username).eq("password", password).maybeSingle();
       if (!data) return { error: "Tài khoản hoặc mật khẩu Quản trị viên / Cán bộ không chính xác." };
+      officerId = String(data.id);
       user = {
         username: data.username, mssv: data.username.toUpperCase(),
         fullName: data.full_name,
-        studentClass: data.branch_class === "__BAN_BIEN_TAP__" ? "Ban biên tập" : data.branch_class,
-        role: data.branch_class === "__BAN_BIEN_TAP__" ? "content_editor" : "branch_admin",
+        studentClass: data.branch_class === facultyBranch ? "BTV Đoàn khoa" : data.branch_class === editorialBranch ? "Ban biên tập" : data.branch_class,
+        role: data.branch_class === facultyBranch ? "faculty_reviewer" : data.branch_class === editorialBranch ? "content_editor" : "branch_admin",
       };
     }
+    await startStaffSession(user.username, user.role === "super_admin", officerId, password);
     await startUploadSession();
     return { user };
   }
@@ -77,6 +85,7 @@ export async function loginWithPassword(username: string, password: string, role
     return { error: "Mật khẩu không chính xác. Mặc định là 3 số cuối MSSV." };
   }
 
+  await clearStaffSession();
   await startUploadSession();
   return { user: { mssv: data.mssv, fullName: data.full_name, studentClass: data.student_class, email: data.email, role: "student" } };
 }
@@ -101,12 +110,14 @@ export async function loginWithGoogleSession(accessToken: string) {
     if (data && !data.email?.trim() && generateCtuetEmail(data.full_name, data.mssv) === email) student = data;
   }
   if (!student) return null;
+  await clearStaffSession();
   await startUploadSession();
   return { mssv: student.mssv, fullName: student.full_name, studentClass: student.student_class, email: student.email || email, role: "student" };
 }
 
 export async function endImageSession() {
   await clearUploadSession();
+  await clearStaffSession();
 }
 
 export async function changeUserPassword(params: {
@@ -124,8 +135,10 @@ export async function changeUserPassword(params: {
   }
 
   // 1. Cán bộ Chi đoàn
-  if (role === "branch_admin" || role === "content_editor") {
-    const { data, error } = await supabase
+  if (role === "branch_admin" || role === "content_editor" || role === "faculty_reviewer") {
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) return { error: "Máy chủ chưa cấu hình tài khoản cán bộ." };
+    const db = staffDatabase();
+    const { data, error } = await db
       .from("branch_officers")
       .select("id, password")
       .eq("username", usernameOrMssv)
@@ -138,7 +151,7 @@ export async function changeUserPassword(params: {
       return { error: "Mật khẩu hiện tại không chính xác." };
     }
 
-    const { error: updateError } = await supabase
+    const { error: updateError } = await db
       .from("branch_officers")
       .update({ password: newPassword })
       .eq("username", usernameOrMssv);
@@ -151,7 +164,9 @@ export async function changeUserPassword(params: {
 
   // 2. Sinh viên
   if (role === "student") {
-    const { data, error } = await supabase
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) return { error: "Máy chủ chưa cấu hình đổi mật khẩu." };
+    const db = staffDatabase();
+    const { data, error } = await db
       .from("students")
       .select("mssv, password")
       .eq("mssv", usernameOrMssv.toUpperCase())
@@ -166,7 +181,7 @@ export async function changeUserPassword(params: {
       return { error: "Mật khẩu hiện tại không chính xác." };
     }
 
-    const { error: updateError } = await supabase
+    const { error: updateError } = await db
       .from("students")
       .update({ password: newPassword })
       .eq("mssv", usernameOrMssv.toUpperCase());
@@ -179,9 +194,11 @@ export async function changeUserPassword(params: {
 
   // 3. Admin Tối Cao
   if (role === "super_admin") {
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) return { error: "Máy chủ chưa cấu hình tài khoản quản trị." };
+    const db = staffDatabase();
     const adminPass = process.env.ADMIN_PASSWORD;
-    const { data: settingData } = await supabase
-      .from("site_settings")
+    const { data: settingData } = await db
+      .from("staff_settings")
       .select("value")
       .eq("key", "admin_custom_password")
       .maybeSingle();
@@ -191,10 +208,10 @@ export async function changeUserPassword(params: {
       return { error: "Mật khẩu quản trị hiện tại không chính xác." };
     }
 
-    const { error: settingError } = await supabase
-      .from("site_settings")
+    const { error: settingError } = await db
+      .from("staff_settings")
       .upsert(
-        [{ key: "admin_custom_password", value: newPassword, updated_at: new Date().toISOString() }],
+        [{ key: "admin_custom_password", value: newPassword }],
         { onConflict: "key" }
       );
 

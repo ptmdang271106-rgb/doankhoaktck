@@ -124,6 +124,8 @@ function LoginForm() {
       localStorage.setItem("ctut_current_user", JSON.stringify(result.user));
       if (result.user.role === "branch_admin") {
         router.push("/admin/chi-doan");
+      } else if (result.user.role === "faculty_reviewer") {
+        router.push("/admin/btv");
       } else if (result.user.role === "content_editor") {
         router.push("/admin/bien-tap");
       } else {
@@ -226,7 +228,7 @@ function LoginForm() {
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1">
             {loginRole === "admin"
-              ? "Tên tài khoản Quản trị / BCH Chi đoàn *"
+              ? "Tên tài khoản Quản trị / BTV Đoàn khoa / BCH Chi đoàn *"
               : "Mã số sinh viên (MSSV) hoặc Email *"}
           </label>
           <input

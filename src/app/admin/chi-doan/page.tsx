@@ -1,5 +1,10 @@
 "use client";
 
+import BranchOfficers from "../BranchOfficers";
+import { approvedScoreFile, useBranchReviews } from "../BranchReviews";
+import { changeBranchReview, getStaffIdentity, updateBranchProof } from "../branch-actions";
+import { branchRanks, branchReviewDuration, semesterBoundary, semesterCloseTime, type BranchRank } from "@/lib/branch-workflow";
+import { endImageSession } from "@/app/dang-nhap/actions";
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -37,13 +42,13 @@ async function createUniqueAttendanceCode() {
 
 export default function ChiDoanDashboard() {
   const router = useRouter();
-  const [activeSection, setActiveSection] = useState<"attendance" | "review">("attendance");
+  const [activeSection, setActiveSection] = useState<"attendance" | "review" | "members" | "officers">("review");
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [currentOfficer, setCurrentOfficer] = useState<any>(null);
   const [studentsInClass, setStudentsInClass] = useState<any[]>([]);
   const [semesters, setSemesters] = useState<any[]>([]);
-  const [reviewSemester, setReviewSemester] = useState("hk1_2026_2027");
-  const [reviewStatusFilter, setReviewStatusFilter] = useState("Chưa nộp");
+  const [reviewSemester, setReviewSemester] = useState("");
+  const [reviewStatusFilter, setReviewStatusFilter] = useState("Tất cả");
   const [reviewSearch, setReviewSearch] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [studentProofs, setStudentProofs] = useState<any[]>([]);
@@ -70,13 +75,50 @@ export default function ChiDoanDashboard() {
   const [attendanceEventToDelete, setAttendanceEventToDelete] = useState<any>(null);
   const [deletingAttendanceEvent, setDeletingAttendanceEvent] = useState(false);
 
+  const [reviewRefresh, setReviewRefresh] = useState(0);
+  const [savingReview, setSavingReview] = useState(false);
+  const [workflowError, setWorkflowError] = useState("");
+  const [scoreSaveError, setScoreSaveError] = useState("");
+  const branchReviews = useBranchReviews(currentOfficer ? reviewSemester : "", reviewRefresh);
+  const branchReview = branchReviews?.data?.[0];
+  const semester = semesters.find((row) => row.id === reviewSemester);
+  const startsAt = semester ? semesterBoundary(semester.start_date) : Infinity;
+  const closedAt = semester ? semesterCloseTime(semester) : Infinity;
+  const gradingEnds = closedAt + branchReviewDuration;
+  const approvedCount = branchReview?.approved_mssvs?.length ?? 0;
+  const fmt = (time: number) => new Date(time).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
+  const canGrade = attendanceNow >= startsAt && attendanceNow < gradingEnds && !branchReview;
+  const gradeUnavailable = branchReview
+    ? "Bảng điểm đã được gửi lên BTV Đoàn khoa."
+    : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
+    : !canGrade ? "Đã hết 48 giờ dành cho chi đoàn chấm điểm."
+    : getDRLStatus(studentSubmission) === "Chưa nộp" ? "Đoàn viên chưa nộp phiếu ở học kỳ này."
+    : getDRLStatus(studentSubmission) === "Đã duyệt" ? "Phiếu này đã được duyệt."
+    : "";
+
+  async function sendReview() {
+    if (sendUnavailable || branchReview || savingReview) return;
+    if (!confirm("Gửi bảng điểm toàn bộ đoàn viên lên BTV Đoàn khoa? Đoàn viên chưa nộp được ghi 0 điểm. Cổng nộp của chi đoàn sẽ khóa ngay.")) return;
+    setSavingReview(true);
+    setWorkflowError("");
+    try {
+      const { error } = await changeBranchReview({ semester: reviewSemester, action: "send" });
+      if (error) setWorkflowError(error);
+      else setReviewRefresh((value) => value + 1);
+    } catch (err) {
+      setWorkflowError(err instanceof Error ? err.message : "Không gửi được bảng điểm.");
+    } finally {
+      setSavingReview(false);
+    }
+  }
+
   const loadClassData = async (officer: any) => {
     setLoading(true);
     try {
       const assignedClass = officer?.studentClass?.trim() || "";
 
       // Load students
-      let studentQuery = supabase.from("students").select("*").order("full_name", { ascending: true });
+      let studentQuery = supabase.from("students").select("mssv,full_name,student_class,email").order("full_name", { ascending: true });
       if (officer?.role !== "super_admin" && assignedClass) {
         studentQuery = studentQuery.eq("student_class", assignedClass);
       }
@@ -116,29 +158,11 @@ export default function ChiDoanDashboard() {
         .from("drl_semesters")
         .select("*")
         .order("created_at", { ascending: false });
-      if (semData && semData.length > 0) {
+      if (semData) {
         setSemesters(semData);
-        setReviewSemester((prev) => semData.some((s: any) => s.id === prev) ? prev : semData[0].id);
+        setReviewSemester((prev) => semData.some((row) => row.id === prev) ? prev : semData[0]?.id || "");
       }
 
-      // Load submissions — không filter theo student_class vì bảng không có cột đó
-      // Filter phía client dựa trên mssv của sinh viên trong lớp
-      const { data: subs, error: subError } = await supabase
-        .from("drl_submissions")
-        .select("mssv,semester_id,status,final_score,self_score,student_class");
-      if (subError) console.error("Load submissions error:", subError.message);
-      if (subs) {
-        const map: Record<string, any> = {};
-        subs.forEach((s: any) => {
-          // Nếu có semester_id thì dùng key kép, luôn lưu cả key đơn để tương thích
-          if (s.semester_id) {
-            map[`${s.mssv}_${s.semester_id}`] = s;
-          }
-          // Luôn lưu key mssv đơn để fallback
-          if (!map[s.mssv]) map[s.mssv] = s;
-        });
-        setSubmissionsMap(map);
-      }
     } catch (e) {
       console.error("loadClassData error:", e);
     }
@@ -146,25 +170,32 @@ export default function ChiDoanDashboard() {
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem("ctut_current_user");
-    if (!saved) {
-      router.push("/dang-nhap?redirect=/admin/chi-doan");
-      return;
-    }
-    const user = JSON.parse(saved);
-    if (user.role !== "branch_admin" && user.role !== "super_admin") {
-      alert("Bạn không có quyền truy cập trang Bí thư Chi đoàn!");
-      router.push("/");
-      return;
-    }
-    setCurrentOfficer(user);
-    loadClassData(user);
+    let active = true;
+    getStaffIdentity().then(({ user, error }) => {
+      if (!active) return;
+      if (error) return setWorkflowError(error);
+      if (!user) return router.replace("/dang-nhap?redirect=/admin/chi-doan");
+      if (user.role === "super_admin") return router.replace("/admin");
+      if (user.role === "faculty_reviewer") return router.replace("/admin/btv");
+      setCurrentOfficer(user);
+      void loadClassData(user);
+    }).catch((err: Error) => { if (active) setWorkflowError(err.message); });
+    return () => { active = false; };
   }, [router]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setAttendanceNow(Date.now()), 30000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!currentOfficer) return;
+    const timer = window.setInterval(async () => {
+      const { data } = await supabase.from("drl_semesters").select("*").order("created_at", { ascending: false });
+      if (data) setSemesters(data);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [currentOfficer]);
 
   useEffect(() => {
     if (!realtimeCheckinNotice) return;
@@ -366,6 +397,25 @@ export default function ChiDoanDashboard() {
     XLSX.writeFile(workbook, `${safeName}-${mode}.xlsx`);
   };
 
+  useEffect(() => {
+    if (!studentsInClass.length || !reviewSemester) return;
+    let active = true;
+    async function loadSubmissions() {
+      const { data, error } = await supabase.from("drl_submissions")
+        .select("mssv,semester_id,status,final_score,self_score,branch_score")
+        .eq("semester_id", reviewSemester).in("mssv", studentsInClass.map((student) => student.mssv));
+      if (!active) return;
+      if (error) setWorkflowError(error.message);
+      else setSubmissionsMap((previous) => ({
+        ...previous,
+        ...Object.fromEntries(data.map((row) => [`${row.mssv}_${row.semester_id}`, row])),
+      }));
+    }
+    void loadSubmissions();
+    const timer = window.setInterval(loadSubmissions, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [studentsInClass, reviewSemester, approvedCount, branchReview?.approved_at]);
+
   const getStudentSub = (mssv: string) => {
     return submissionsMap[`${mssv}_${reviewSemester}`];
   };
@@ -373,6 +423,17 @@ export default function ChiDoanDashboard() {
   const chuaNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Chưa nộp").length;
   const daNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã nộp").length;
   const daDuyetCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã duyệt").length;
+  const gradedCount = studentsInClass.filter(st => {
+    const submission = getStudentSub(st.mssv);
+    return getDRLStatus(submission) === "Đã nộp" && submission?.branch_score != null;
+  }).length;
+
+  const sendUnavailable = currentOfficer?.branchRank !== "secretary" ? "Chỉ tài khoản Bí thư được gửi bảng điểm."
+    : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
+    : !branchReviews?.data ? "Đang kiểm tra bảng điểm."
+    : studentsInClass.length === 0 ? "Chi đoàn chưa có đoàn viên để gửi bảng điểm."
+    : gradedCount < daNopCount ? "Hãy lưu điểm cho các phiếu đã nộp trước khi gửi."
+    : "";
 
   const statusFilteredStudents = studentsInClass.filter(st => {
     return matchesDRLStatus(getStudentSub(st.mssv), reviewStatusFilter);
@@ -390,6 +451,7 @@ export default function ChiDoanDashboard() {
     }
     const request = ++reviewRequest.current;
     setSelectedStudent(null);
+    setScoreSaveError("");
     try {
       const { data: proofs } = await supabase
         .from("proofs")
@@ -397,7 +459,7 @@ export default function ChiDoanDashboard() {
         .eq("mssv", st.mssv)
         .eq("semester_id", reviewSemester);
 
-      const { data: sub } = await supabase
+      const { data: sub, error } = await supabase
         .from("drl_submissions")
         .select("*")
         .eq("mssv", st.mssv)
@@ -405,13 +467,21 @@ export default function ChiDoanDashboard() {
         .maybeSingle();
 
       if (request !== reviewRequest.current) return;
+      if (error) {
+        setWorkflowError("Không tải được phiếu ĐRL: " + error.message);
+        return;
+      }
       setSelectedStudent(st);
       setStudentProofs(proofs || []);
       if (sub) {
         setStudentSubmission(sub);
-        // Khi SV mới nộp, scores_detail chính là điểm tự chấm nên dùng làm
-        // giá trị mặc định cho cột lớp chấm. Nếu chưa nộp thì lớp chấm = 0.
-        setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : (sub.scores_detail || {}));
+        const detail = sub.branch_scores_detail || sub.scores_detail;
+        setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : Object.fromEntries(
+          DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [
+            item.id,
+            Math.min(item.max, Math.max(0, Number(detail?.[item.id]) || 0)),
+          ]))
+        ));
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
@@ -421,21 +491,18 @@ export default function ChiDoanDashboard() {
     }
   };
 
-  const handleApproveProof = async (proofId: string, currentStatus: string) => {
+  const handleReviewProof = async (proofId: string, approved: boolean | null) => {
     const request = reviewRequest.current;
-    const nextStatus = currentStatus === "Đã duyệt" ? "Chờ duyệt" : "Đã duyệt";
-    await supabase.from("proofs").update({ status: nextStatus }).eq("id", proofId);
-    if (request === reviewRequest.current && selectedStudent) {
-      handleSelectStudent(selectedStudent);
-    }
-  };
-
-  const handleDeleteProof = async (proofId: string, title: string) => {
-    if (!confirm(`Xác nhận xóa minh chứng "${title}" của sinh viên này?`)) return;
-    const request = reviewRequest.current;
-    await supabase.from("proofs").delete().eq("id", proofId);
-    if (request === reviewRequest.current && selectedStudent) {
-      handleSelectStudent(selectedStudent);
+    if (!selectedStudent || !canGrade) return;
+    try {
+      const { error } = await updateBranchProof({
+        id: proofId, semester: reviewSemester, mssv: selectedStudent.mssv,
+        approved,
+      });
+      if (error) return alert(error);
+      if (request === reviewRequest.current) void handleSelectStudent(selectedStudent);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Không duyệt được minh chứng.");
     }
   };
 
@@ -446,55 +513,36 @@ export default function ChiDoanDashboard() {
 
   const grandOfficerTotalScore = DRL_SECTIONS_FULL.reduce((total, sec) => total + getOfficerSectionScore(sec), 0);
 
-  const handleSendFinalScore = async () => {
+  const handleSaveBranchScore = async () => {
     const request = reviewRequest.current;
-    if (!selectedStudent) return;
-    if (
-      currentOfficer?.role !== "super_admin" &&
-      selectedStudent.student_class?.trim() !== currentOfficer?.studentClass?.trim()
-    ) {
-      alert("Bạn không có quyền chấm điểm cho sinh viên ngoài lớp quản lý!");
-      return;
-    }
-    if (!confirm(`Xác nhận gửi bảng điểm rèn luyện chính thức (${grandOfficerTotalScore} điểm) về cho sinh viên ${selectedStudent.full_name}?`)) return;
-
+    if (!selectedStudent || gradeUnavailable || savingReview) return;
+    setSavingReview(true);
+    setScoreSaveError("");
     try {
-      const submissionData = {
-        mssv: selectedStudent.mssv,
-        student_name: selectedStudent.full_name,
-        student_class: selectedStudent.student_class,
-        semester_id: reviewSemester,
-        self_score: studentSubmission?.self_score || 0,
-        final_score: Number(grandOfficerTotalScore),
-        scores_detail: officerScores,
-        proofs_detail: studentSubmission?.proofs_detail || {},
-        status: "Đã duyệt",
-      };
-
-      const { error } = await supabase.from("drl_submissions").upsert([submissionData], { onConflict: "mssv,semester_id" });
-      if (error) {
-        alert("Lỗi khi gửi điểm: " + error.message);
-      } else {
-        setSubmissionsMap((prev) => ({
-          ...prev,
-          [`${selectedStudent.mssv}_${reviewSemester}`]: submissionData,
-        }));
-        alert("Đã gửi điểm rèn luyện chính thức về cho sinh viên thành công!");
-        if (request === reviewRequest.current) {
-          handleSelectStudent(selectedStudent);
-        }
-      }
-    } catch (err: any) {
-      alert("Lỗi: " + err.message);
+      const { error } = await changeBranchReview({
+        semester: reviewSemester, action: "grade", mssv: selectedStudent.mssv, scores: officerScores,
+        submissionRevision: studentSubmission.submission_revision,
+      });
+      if (error) return setScoreSaveError(error);
+      setSubmissionsMap((previous) => ({
+        ...previous,
+        [`${selectedStudent.mssv}_${reviewSemester}`]: { ...studentSubmission, branch_score: grandOfficerTotalScore },
+      }));
+      if (request === reviewRequest.current) void handleSelectStudent(selectedStudent);
+    } catch (err) {
+      setScoreSaveError(err instanceof Error ? err.message : "Không lưu được điểm.");
+    } finally {
+      setSavingReview(false);
     }
   };
 
   const handleLogout = () => {
     localStorage.removeItem("ctut_current_user");
+    void endImageSession();
     router.push("/dang-nhap");
   };
 
-  if (!currentOfficer) return null;
+  if (!currentOfficer) return workflowError ? <p role="alert" className="p-6 text-red-700">{workflowError}</p> : null;
 
   return (
     <div className="min-h-screen bg-slate-100 p-4 sm:p-6 font-sans text-slate-800">
@@ -508,10 +556,10 @@ export default function ChiDoanDashboard() {
             </button>
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-black text-[#004A52] uppercase">
-                CỔNG QUẢN LÝ BÍ THƯ CHI ĐOÀN
+                QUẢN LÝ CHI ĐOÀN
               </h1>
               <p className="text-xs text-slate-500 mt-1">
-                Cán bộ lớp: <strong className="text-[#EE6425]">{currentOfficer.fullName}</strong> | Lớp quản lý: <strong>{currentOfficer.studentClass}</strong>
+                {branchRanks[currentOfficer.branchRank as BranchRank]}: <strong className="text-[#EE6425]">{currentOfficer.fullName}</strong> | Lớp quản lý: <strong>{currentOfficer.studentClass}</strong>
               </p>
             </div>
           </div>
@@ -550,12 +598,46 @@ export default function ChiDoanDashboard() {
             >
               Chấm điểm rèn luyện
             </button>
+            <button type="button" onClick={() => { setActiveSection("members"); setIsMobileNavOpen(false); }} className={`w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold ${activeSection === "members" ? "bg-[#EE6425] text-white" : "text-slate-600 hover:bg-slate-50"}`}>Danh sách đoàn viên</button>
+            <button type="button" onClick={() => { setActiveSection("officers"); setIsMobileNavOpen(false); }} className={`w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold ${activeSection === "officers" ? "bg-[#EE6425] text-white" : "text-slate-600 hover:bg-slate-50"}`}>Cán bộ chi đoàn</button>
             <div className="mt-3 border-t border-slate-100 pt-3 text-[10px] leading-4 text-slate-400">
               Lớp quản lý<br /><strong className="text-slate-600">{currentOfficer.studentClass}</strong>
             </div>
           </nav>
 
           <main className="min-w-0">
+            {(workflowError || branchReviews?.error) && <p role="alert" className="mb-3 text-sm text-red-700">{workflowError || branchReviews?.error}</p>}
+            {semester && (
+              <section className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-sm" aria-live="polite">
+                <div>
+                  <h2 className="font-bold text-[#004A52]">{semester.title}</h2>
+                  <p>{branchReview?.approved_at ? "BTV Đoàn khoa đã duyệt bảng điểm."
+                    : branchReview ? "Chi đoàn đã khóa nộp phiếu và gửi bảng điểm lên BTV Đoàn khoa."
+                    : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
+                    : attendanceNow >= gradingEnds ? "Đã hết thời gian chấm điểm. Đang chờ Bí thư gửi bảng điểm."
+                    : attendanceNow >= closedAt ? "Cổng đã khóa. Hạn chấm của chi đoàn: " + fmt(gradingEnds)
+                    : "Chi đoàn có thể chấm và gửi sớm. Cổng nộp sẽ khóa ngay khi gửi."}</p>
+                  {branchReview && !branchReview.approved_at && approvedCount > 0 && <p className="mt-1 text-xs">BTV đã duyệt {approvedCount} phiếu.</p>}
+                  {!branchReview && attendanceNow >= startsAt && <p className="mt-1 text-xs">Đã chấm {gradedCount}/{daNopCount} phiếu đã nộp. {chuaNopCount} đoàn viên chưa nộp sẽ được ghi 0 điểm.</p>}
+                </div>
+                {!branchReview && (
+                  <div className="space-y-1">
+                    <button type="button" disabled={savingReview || Boolean(sendUnavailable)} onClick={sendReview} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Gửi điểm lên BTV Đoàn khoa</button>
+                    {sendUnavailable && <p className="text-xs text-slate-600">{sendUnavailable}</p>}
+                  </div>
+                )}
+                {branchReview?.approved_at && <button onClick={() => void approvedScoreFile(reviewSemester).catch((err: Error) => setWorkflowError(err.message))} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white">Xuất Excel điểm chi đoàn</button>}
+              </section>
+            )}
+            {activeSection === "officers" && <BranchOfficers key={currentOfficer.studentClass} branch={currentOfficer.studentClass} rank={currentOfficer.branchRank} />}
+            {activeSection === "members" && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h2 className="font-bold text-[#004A52]">Đoàn viên chi đoàn {currentOfficer.studentClass}</h2>
+                <ul className="divide-y divide-slate-100 text-sm">
+                  {studentsInClass.map((student) => <li className="py-2" key={student.mssv}><strong>{student.mssv}</strong> · {student.full_name}</li>)}
+                </ul>
+              </section>
+            )}
         {/* ĐIỂM DANH RIÊNG CHI ĐOÀN */}
         {activeSection === "attendance" && <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-col gap-2 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
@@ -676,8 +758,9 @@ export default function ChiDoanDashboard() {
             <div className="flex justify-between items-center pb-2 border-b border-slate-100 gap-2">
               <h3 className="text-sm font-black text-[#004A52] uppercase">Danh sách sinh viên lớp</h3>
               <select
+                aria-label="Học kỳ chấm điểm rèn luyện"
                 value={reviewSemester}
-                onChange={e => { reviewRequest.current++; setSelectedStudent(null); setReviewSemester(e.target.value); }}
+                onChange={e => { reviewRequest.current++; setSelectedStudent(null); setWorkflowError(""); setReviewSemester(e.target.value); }}
                 className="border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-bold text-[#EE6425] outline-none bg-white max-w-[180px]"
               >
                 {semesters.length > 0 ? (
@@ -685,7 +768,7 @@ export default function ChiDoanDashboard() {
                     <option key={s.id} value={s.id}>{s.title}</option>
                   ))
                 ) : (
-                  <option value="hk1_2026_2027">Học kỳ 1 (Năm học 2026 - 2027)</option>
+                  <option value="">Chưa có học kỳ</option>
                 )}
               </select>
             </div>
@@ -768,6 +851,7 @@ export default function ChiDoanDashboard() {
                         <div className="text-slate-500 font-mono text-[11px] mt-0.5">{st.mssv} - {st.student_class}</div>
                       </div>
                       <DRLStatusBadge status={stStatus} size="sm" />
+                      {stStatus === "Đã nộp" && sub?.branch_score != null && <span className="text-[10px] font-bold text-teal-700">Chi đoàn đã chấm</span>}
                     </div>
                   );
                 })}
@@ -810,22 +894,18 @@ export default function ChiDoanDashboard() {
                           <div className="flex items-center gap-2">
                             <ProofLinks value={p.image} />
                             <button
-                              onClick={() => handleApproveProof(p.id, p.status)}
+                              disabled={!canGrade}
+                              onClick={() => handleReviewProof(p.id, p.status !== "Đã duyệt")}
                               className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition ${
                                 p.status === "Đã duyệt" ? "bg-green-100 text-green-700 hover:bg-green-200" : "bg-amber-100 text-amber-700 hover:bg-amber-200"
                               }`}
                             >
                               {p.status || "Chờ duyệt"}
                             </button>
-                            <button
-                              onClick={() => handleDeleteProof(p.id, p.title)}
-                              className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition"
-                              title="Xóa minh chứng"
-                            >
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                              </svg>
-                            </button>
+                            {canGrade && <button type="button" className="font-bold text-red-700" onClick={() => {
+                              if (confirm("Xóa minh chứng " + p.title + "?")) void handleReviewProof(p.id, null);
+                            }}>Xóa</button>}
+
                           </div>
                         </div>
                       ))}
@@ -878,11 +958,12 @@ export default function ChiDoanDashboard() {
                                         <div className="flex flex-col items-center">
                                           <input
                                             type="number"
+                                            disabled={Boolean(gradeUnavailable) || savingReview}
                                             min="0"
                                             max={item.max}
                                             value={classVal}
                                             onChange={(e) => {
-                                              const val = Math.max(0, Number(e.target.value) || 0);
+                                              const val = Math.min(item.max, Math.max(0, Number(e.target.value) || 0));
                                               setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
                                             }}
                                             className="w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
@@ -903,16 +984,23 @@ export default function ChiDoanDashboard() {
 
                 <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row justify-between items-center gap-4 bg-orange-50/50 p-4 rounded-2xl">
                   <div>
-                    <span className="text-xs text-slate-500 block">TỔNG ĐIỂM LỚP CHẤM CHÍNH THỨC:</span>
+                    <span className="text-xs text-slate-500 block">TỔNG ĐIỂM CHI ĐOÀN CHẤM</span>
+                    {studentSubmission?.branch_score != null && <span className="block text-xs font-bold text-teal-700">Đã lưu {studentSubmission.branch_score} điểm</span>}
                     <span className="text-2xl font-black text-[#EE6425]">{grandOfficerTotalScore} / 100 điểm</span>
                   </div>
 
-                  <button
-                    onClick={handleSendFinalScore}
-                    className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow transition uppercase tracking-wider"
-                  >
-                    Gửi bảng điểm chính thức về cho sinh viên
-                  </button>
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={handleSaveBranchScore}
+                      disabled={Boolean(gradeUnavailable) || savingReview}
+                      className="disabled:opacity-50 w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow transition uppercase tracking-wider"
+                    >
+                      {savingReview ? "Đang lưu..." : "Lưu điểm chi đoàn"}
+                    </button>
+                    {gradeUnavailable && <p className="text-xs text-slate-600">{gradeUnavailable}</p>}
+                    {scoreSaveError && <p role="alert" className="text-xs text-red-700">{scoreSaveError}</p>}
+                  </div>
                 </div>
               </>
             ) : (

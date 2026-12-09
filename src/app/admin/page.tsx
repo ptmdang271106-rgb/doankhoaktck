@@ -1,5 +1,10 @@
 "use client";
 
+import BranchOfficers from "./BranchOfficers";
+import { FacultyReviews } from "./BranchReviews";
+import { closeDrlSemester, createBranch, deleteBranch, deleteBranchMember, listBranchOfficers, renameBranch, replaceBranchMembers, saveDrlSemester, updateBranchMember, upsertBranchMembers } from "./branch-actions";
+import { editorialBranch, facultyBranch, isSpecialStaffGroup, semesterCloseTime } from "@/lib/branch-workflow";
+import { endImageSession } from "@/app/dang-nhap/actions";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
@@ -132,6 +137,7 @@ export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState<"students" | "officers" | "semesters" | "review" | "events" | "posts" | "about" | "banners" | "support" | "media">("students");
   
   const [students, setStudents] = useState<any[]>([]);
+  const [selectedBranch, setSelectedBranch] = useState("");
   const [officers, setOfficers] = useState<any[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
@@ -176,11 +182,6 @@ export default function AdminDashboard() {
   }, [adminNotice]);
 
   // State tài khoản cán bộ
-  const [officerUser, setOfficerUser] = useState("");
-  const [officerName, setOfficerName] = useState("");
-  const [officerClass, setOfficerClass] = useState("");
-  const [officerType, setOfficerType] = useState<"branch" | "editor">("branch");
-  const [officerPass, setOfficerPass] = useState("");
 
   // State học kỳ
   const [semId, setSemId] = useState("");
@@ -192,6 +193,7 @@ export default function AdminDashboard() {
   const [savedClasses, setSavedClasses] = useState<string[]>([]);
   const [newClass, setNewClass] = useState("");
   const [addingClass, setAddingClass] = useState(false);
+  const [deletingBranch, setDeletingBranch] = useState("");
   const [studentClassFilter, setStudentClassFilter] = useState("");
   const [studentDrlFilter, setStudentDrlFilter] = useState("Chưa nộp");
   const [studentSearch, setStudentSearch] = useState("");
@@ -204,16 +206,15 @@ export default function AdminDashboard() {
   const [editUnionDate, setEditUnionDate] = useState("");
   const [editPartyDate, setEditPartyDate] = useState("");
   const [editChuaKetNap, setEditChuaKetNap] = useState(false);
-  const [editDrlStatus, setEditDrlStatus] = useState("Chưa nộp");
   const [editSaving, setEditSaving] = useState(false);
 
-  const [reviewSemester, setReviewSemester] = useState("hk1_2026_2027");
+  const [reviewSemester, setReviewSemester] = useState("");
   const [reviewClass, setReviewClass] = useState("");
   const [reviewSearch, setReviewSearch] = useState("");
-  const [reviewStatusFilter, setReviewStatusFilter] = useState("Chưa nộp");
+  const [reviewStatusFilter, setReviewStatusFilter] = useState("Tất cả");
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
   const reviewRequest = useRef(0);
-  const classNames = Array.from(new Set<string>([...savedClasses, ...students.map(s => s.student_class?.trim()).filter(Boolean)]))
+  const classNames = Array.from(new Set<string>([...savedClasses, ...officers.filter(o => !isSpecialStaffGroup(o.branch_class)).map(o => o.branch_class?.trim()).filter(Boolean), ...students.map(s => s.student_class?.trim()).filter(Boolean)]))
     .sort((a, b) => a.localeCompare(b, "vi"));
   const visibleStudents = students.filter(s => {
     const matchClass = !studentClassFilter || s.student_class?.trim() === studentClassFilter;
@@ -372,7 +373,7 @@ export default function AdminDashboard() {
       setStudents(stdData);
     }
 
-    const { data: offData } = await supabase.from("branch_officers").select("*").order("id", { ascending: false });
+    const { data: offData } = await listBranchOfficers().catch(() => ({ data: undefined }));
     if (offData) setOfficers(offData);
 
     const { data: postData } = await supabase.from("posts").select("*").order("id", { ascending: false });
@@ -382,7 +383,10 @@ export default function AdminDashboard() {
     if (evData) setEvents(evData.map(eventWithImages));
 
     const { data: semData } = await supabase.from("drl_semesters").select("*").order("created_at", { ascending: false });
-    if (semData) setSemesters(semData);
+    if (semData) {
+      setSemesters(semData);
+      setReviewSemester((prev) => semData.some((semester) => semester.id === prev) ? prev : semData[0]?.id || "");
+    }
 
     const { data: supportData } = await supabase
       .from("student_support_requests")
@@ -390,7 +394,7 @@ export default function AdminDashboard() {
       .order("created_at", { ascending: false });
     if (supportData) setSupportRequests(supportData as SupportRequest[]);
 
-    const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score,scores_detail");
+    const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score,scores_detail,branch_scores_detail");
     if (subData) {
       const map: Record<string, any> = {};
       subData.forEach((sub: any) => {
@@ -460,23 +464,26 @@ export default function AdminDashboard() {
   async function addClass(e: React.FormEvent) {
     e.preventDefault();
     const name = newClass.trim().replace(/\s+/g, " ").normalize("NFC");
-    if (!name || addingClass) return;
+    if (!name || addingClass || deletingBranch) return;
+    if (isSpecialStaffGroup(name)) return alert("Vui lòng chọn tên chi đoàn khác.");
     if (classNames.some(c => c.localeCompare(name, "vi", { sensitivity: "accent" }) === 0)) {
-      alert("Lớp này đã có trong danh sách.");
+      alert("Chi đoàn này đã có trong danh sách.");
       return;
     }
     setAddingClass(true);
     try {
-      const { error } = await supabase.from("site_settings").insert({
-        key: "class:" + name.toLocaleLowerCase("vi"), value: name, updated_at: new Date().toISOString(),
-      });
-      if (error) throw new Error(error.code === "23505" ? "Lớp này đã tồn tại." : error.message);
-      setSavedClasses(prev => [...prev, name]);
-      // Giữ nguyên bộ lọc đang xem để các lớp hiện hữu không bị hiểu nhầm là đã mất sinh viên.
-      setEnrollmentClass(name);
+      const result = await createBranch(name);
+      if (!result.branch) throw new Error(result.error || "Không thêm được chi đoàn.");
+      if (result.error) throw new Error(result.error);
+      setSavedClasses((classes) => [...new Set([...classes, result.branch])]);
+      setSelectedBranch(result.branch);
+      setStudentClassFilter(result.branch);
+      setEnrollmentClass(result.branch);
+      setStudentDrlFilter("Tất cả");
+      setStudentSearch("");
       setNewClass("");
     } catch (error) {
-      alert(error instanceof Error ? error.message : "Không thêm được lớp.");
+      alert(error instanceof Error ? error.message : "Không thêm được chi đoàn.");
     } finally {
       setAddingClass(false);
     }
@@ -491,6 +498,10 @@ export default function AdminDashboard() {
     const user = JSON.parse(userStr);
     if (user.role === "branch_admin") {
       router.replace("/admin/chi-doan");
+      return;
+    }
+    if (user.role === "faculty_reviewer") {
+      router.replace("/admin/btv");
       return;
     }
     if (user.role === "content_editor") {
@@ -670,51 +681,6 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleCreateOfficer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!officerUser.trim() || !officerPass.trim() || !officerName.trim() || (officerType === "branch" && !officerClass.trim())) {
-      return alert("Vui lòng điền đầy đủ thông tin cán bộ và chọn lớp quản lý!");
-    }
-
-    const newOfficer = {
-      username: officerUser.trim().toLowerCase(),
-      full_name: officerName.trim(),
-      branch_class: officerType === "editor" ? "__BAN_BIEN_TAP__" : officerClass.trim(),
-      password: officerPass.trim(),
-    };
-
-    const { error } = await supabase.from("branch_officers").insert([newOfficer]);
-    if (error) {
-      alert("Lỗi tạo tài khoản: " + error.message);
-    } else {
-      alert(`Đã cấp tài khoản cán bộ cho: ${newOfficer.full_name} (Lớp: ${newOfficer.branch_class})`);
-      fetchAllData();
-      setOfficerUser("");
-      setOfficerName("");
-      setOfficerClass("");
-      setOfficerType("branch");
-      setOfficerPass("");
-    }
-  };
-
-  const handleUpdateOfficerClass = async (id: number, newBranchClass: string) => {
-    const trimmed = newBranchClass.trim();
-    if (!trimmed) return;
-    const { error } = await supabase.from("branch_officers").update({ branch_class: trimmed }).eq("id", id);
-    if (error) {
-      alert("Lỗi cập nhật lớp quản lý: " + error.message);
-      return;
-    }
-    setOfficers(prev => prev.map(off => (off.id === id ? { ...off, branch_class: trimmed } : off)));
-  };
-
-  const handleDeleteOfficer = async (id: number, name: string) => {
-    if (confirm(`Xác nhận xóa tài khoản cán bộ: ${name}?`)) {
-      await supabase.from("branch_officers").delete().eq("id", id);
-      fetchAllData();
-    }
-  };
-
   const handleCreateSemester = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!semId.trim() || !semTitle.trim()) return alert("Vui lòng nhập mã và tên học kỳ!");
@@ -724,12 +690,11 @@ export default function AdminDashboard() {
       title: semTitle.trim(),
       start_date: semStart || "2026-09-01",
       end_date: semEnd || "2027-01-01",
-      is_active: true,
     };
 
-    const { error } = await supabase.from("drl_semesters").upsert([newSem], { onConflict: "id" });
+    const { error } = await saveDrlSemester(newSem);
     if (error) {
-      alert("Lỗi: " + error.message);
+      alert("Lỗi: " + error);
     } else {
       alert("Tạo học kỳ thành công!");
       fetchAllData();
@@ -738,9 +703,11 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleToggleSemesterActive = async (id: string, currentStatus: boolean) => {
-    await supabase.from("drl_semesters").update({ is_active: !currentStatus }).eq("id", id);
-    fetchAllData();
+  const handleCloseSemester = async (id: string) => {
+    if (!confirm("Khóa cổng nộp phiếu và bắt đầu 48 giờ chấm điểm cho chi đoàn?")) return;
+    const { error } = await closeDrlSemester(id);
+    if (error) return alert(error);
+    await fetchAllData();
   };
 
   const handleSelectStudentForReview = async (st: any) => {
@@ -766,7 +733,7 @@ export default function AdminDashboard() {
       if (sub) {
         setStudentSubmission(sub);
         // Có phiếu SV thì lấy điểm tự chấm làm mặc định; chưa nộp thì lớp chấm = 0.
-        setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : (sub.scores_detail || {}));
+        setOfficerScores(sub.branch_scores_detail || (getDRLStatus(sub) === "Đã duyệt" ? sub.scores_detail || {} : {}));
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
@@ -797,35 +764,6 @@ export default function AdminDashboard() {
 
   const grandOfficerTotalScore = DRL_SECTIONS_FULL.reduce((total, sec) => total + getOfficerSectionScore(sec), 0);
 
-  const handleSendFinalScore = async () => {
-    const request = reviewRequest.current;
-    if (!selectedStudent) return;
-    if (!confirm(`Xác nhận gửi bảng điểm rèn luyện chính thức (${grandOfficerTotalScore} điểm) về cho sinh viên ${selectedStudent.full_name}?`)) return;
-
-    try {
-      const submissionData = {
-        mssv: selectedStudent.mssv,
-        student_name: selectedStudent.full_name,
-        student_class: selectedStudent.student_class,
-        semester_id: reviewSemester,
-        self_score: studentSubmission?.self_score || 0,
-        final_score: Number(grandOfficerTotalScore),
-        scores_detail: officerScores,
-        proofs_detail: studentSubmission?.proofs_detail || {},
-        status: "Đã duyệt",
-      };
-
-      const { error } = await supabase.from("drl_submissions").upsert([submissionData], { onConflict: "mssv,semester_id" });
-      if (error) {
-        alert("Lỗi khi gửi điểm: " + error.message);
-      } else {
-        alert("Đã gửi điểm rèn luyện chính thức về cho sinh viên thành công!");
-        if (request === reviewRequest.current) handleSelectStudentForReview(selectedStudent);
-      }
-    } catch (err: any) {
-      alert("Lỗi: " + err.message);
-    }
-  };
 
   const handleProcessPasteData = async () => {
     if (!enrollmentClass) return alert("Vui lòng chọn lớp trước khi thêm sinh viên.");
@@ -871,14 +809,37 @@ export default function AdminDashboard() {
     }
 
     if (imported.length > 0) {
-      const { error } = await supabase.from("students").upsert(imported, { onConflict: "mssv" });
+      const { error } = await upsertBranchMembers(imported);
       if (error) {
-        alert("Lỗi lưu dữ liệu: " + error.message);
+        alert("Lỗi lưu dữ liệu: " + (typeof error === "string" ? error : error.message));
       } else {
         alert(`Đã lưu thành công ${imported.length} sinh viên / Đoàn viên lên hệ thống.`);
         fetchAllData();
         setPasteData("");
       }
+    }
+  };
+
+  const handleDeleteBranch = async (name: string) => {
+    if (addingClass || deletingBranch || !window.confirm(`Bạn muốn xóa chi đoàn "${name}"?`)) return;
+    setDeletingBranch(name);
+    try {
+      let result = await deleteBranch(name);
+      if ("requiresOfficerConfirmation" in result && result.requiresOfficerConfirmation) {
+        if (!window.confirm(`Xóa chi đoàn "${name}" và toàn bộ tài khoản cán bộ thuộc chi đoàn này?`)) return;
+        result = await deleteBranch(name, true);
+      }
+      if (result.error) return alert(result.error);
+      setOfficers((accounts) => accounts.filter((account) => account.branch_class?.trim() !== name));
+      setSavedClasses((classes) => classes.filter((branch) => branch !== name));
+      setSelectedBranch((branch) => branch === name ? "" : branch);
+      setStudentClassFilter((branch) => branch === name ? "" : branch);
+      setEnrollmentClass((branch) => branch === name ? "" : branch);
+      setReviewClass((branch) => branch === name ? "" : branch);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Không xóa được chi đoàn.");
+    } finally {
+      setDeletingBranch("");
     }
   };
 
@@ -888,11 +849,8 @@ export default function AdminDashboard() {
     if (classNames.some((name) => name !== oldName && name.localeCompare(nextName, "vi", { sensitivity: "accent" }) === 0)) {
       return alert("Tên lớp này đã tồn tại.");
     }
-    const oldKey = "class:" + oldName.toLocaleLowerCase("vi");
-    const { error: settingError } = await supabase.from("site_settings").update({ key: "class:" + nextName.toLocaleLowerCase("vi"), value: nextName, updated_at: new Date().toISOString() }).eq("key", oldKey);
-    if (settingError) return alert("Không sửa được lớp: " + settingError.message);
-    const { error: studentError } = await supabase.from("students").update({ student_class: nextName }).eq("student_class", oldName);
-    if (studentError) return alert("Không cập nhật được sinh viên trong lớp: " + studentError.message);
+    const { error } = await renameBranch(oldName, nextName);
+    if (error) return alert("Không sửa được chi đoàn: " + error);
     setSavedClasses((classes) => classes.map((name) => name === oldName ? nextName : name));
     if (enrollmentClass === oldName) setEnrollmentClass(nextName);
     await fetchAllData();
@@ -921,9 +879,9 @@ export default function AdminDashboard() {
       chua_ket_nap_doan: manualChuaKetNap,
     };
 
-    const { error } = await supabase.from("students").upsert([newStudent], { onConflict: "mssv" });
+    const { error } = await upsertBranchMembers([newStudent]);
     if (error) {
-      alert("Lỗi thêm sinh viên: " + error.message);
+      alert("Lỗi thêm sinh viên: " + (typeof error === "string" ? error : error.message));
     } else {
       alert(`Đã thêm sinh viên ${full_name} (${mssv})`);
       fetchAllData();
@@ -1034,10 +992,8 @@ export default function AdminDashboard() {
           return;
         }
 
-        const { error: deleteError } = await supabase.from("students").delete().eq("student_class", enrollmentClass);
-        if (deleteError) throw new Error("Lỗi xóa danh sách cũ: " + deleteError.message);
-        const { error } = await supabase.from("students").insert(imported);
-        if (error) throw new Error("Lỗi lưu danh sách mới: " + error.message);
+        const { error } = await replaceBranchMembers(enrollmentClass, imported);
+        if (error) throw new Error("Lỗi lưu danh sách mới: " + (typeof error === "string" ? error : error.message));
 
         const report = { total: dataRows.length, success: imported.length, created: imported.length, updated: 0, errors };
         setStudentImportReport(report);
@@ -1162,7 +1118,9 @@ export default function AdminDashboard() {
     const detailRows = exportStudents.map((student, index) => {
       const submission = submissionsMap[`${student.mssv}_${reviewSemester}`];
       let scoreDetail: Record<string, unknown> = {};
-      if (submission?.scores_detail && typeof submission.scores_detail === "object") {
+      if (submission?.branch_scores_detail && getDRLStatus(submission) === "Đã duyệt") {
+        scoreDetail = submission.branch_scores_detail;
+      } else if (submission?.scores_detail && typeof submission.scores_detail === "object") {
         scoreDetail = submission.scores_detail;
       } else if (typeof submission?.scores_detail === "string") {
         try { scoreDetail = JSON.parse(submission.scores_detail); } catch { scoreDetail = {}; }
@@ -1201,8 +1159,6 @@ export default function AdminDashboard() {
     setEditUnionDate(s.union_date || "");
     setEditPartyDate(s.party_date || "");
     setEditChuaKetNap(Boolean(s.chua_ket_nap_doan));
-    const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
-    setEditDrlStatus(getDRLStatus(sub));
   };
 
   const handleStartInlineEdit = (s: any) => {
@@ -1214,8 +1170,6 @@ export default function AdminDashboard() {
     setEditUnionDate(s.union_date || "");
     setEditPartyDate(s.party_date || "");
     setEditChuaKetNap(Boolean(s.chua_ket_nap_doan));
-    const sub = submissionsMap[`${s.mssv}_${reviewSemester}`] || submissionsMap[s.mssv];
-    setEditDrlStatus(getDRLStatus(sub));
   };
 
   const handleSaveStudentInlineOrModal = async (targetMssv?: string) => {
@@ -1237,44 +1191,11 @@ export default function AdminDashboard() {
         chua_ket_nap_doan: editChuaKetNap,
       };
 
-      const { error } = await supabase
-        .from("students")
-        .update(updateData)
-        .eq("mssv", mssv);
+      const { error } = await updateBranchMember(mssv, updateData);
 
       if (error) {
-        alert("Lỗi khi cập nhật thông tin sinh viên: " + error.message);
+        alert("Lỗi khi cập nhật thông tin sinh viên: " + (typeof error === "string" ? error : error.message));
         return;
-      }
-
-      // Cập nhật trạng thái phiếu ĐRL nếu thay đổi
-      if (editDrlStatus) {
-        const currentSub = submissionsMap[`${mssv}_${reviewSemester}`] || submissionsMap[mssv];
-        if (editDrlStatus === "Chưa nộp") {
-          await supabase.from("drl_submissions").delete().eq("mssv", mssv).eq("semester_id", reviewSemester);
-          setSubmissionsMap(prev => {
-            const next = { ...prev };
-            delete next[`${mssv}_${reviewSemester}`];
-            delete next[mssv];
-            return next;
-          });
-        } else {
-          const subData = {
-            mssv,
-            student_name: editFullName.trim(),
-            student_class: editClass.trim(),
-            semester_id: reviewSemester,
-            status: editDrlStatus,
-            self_score: currentSub?.self_score || 0,
-            final_score: currentSub?.final_score || (editDrlStatus === "Đã duyệt" ? 80 : 0),
-          };
-          await supabase.from("drl_submissions").upsert([subData], { onConflict: "mssv,semester_id" });
-          setSubmissionsMap(prev => ({
-            ...prev,
-            [`${mssv}_${reviewSemester}`]: subData,
-            [mssv]: subData,
-          }));
-        }
       }
 
       setStudents(prev =>
@@ -1296,18 +1217,12 @@ export default function AdminDashboard() {
 
   const handleDeleteSingleStudent = async (mssv: string, name: string) => {
     if (confirm(`Xác nhận xóa sinh viên: ${name} (MSSV: ${mssv})?`)) {
-      await supabase.from("students").delete().eq("mssv", mssv);
+      const { error } = await deleteBranchMember(mssv);
+      if (error) return alert(typeof error === "string" ? error : error.message);
       setStudents(students.filter((s) => s.mssv !== mssv));
     }
   };
 
-  const handleDeleteAllStudents = async () => {
-    if (confirm("CẢNH BÁO: XÓA TOÀN BỘ danh sách sinh viên?")) {
-      await supabase.from("students").delete().neq("id", 0);
-      setStudents([]);
-      alert("Đã xóa sạch danh sách.");
-    }
-  };
 
   const handleSelectCriteria = (selectedCode: string) => {
     setEventCategoryCode(selectedCode);
@@ -1523,7 +1438,7 @@ export default function AdminDashboard() {
                   localStorage.removeItem("ctut_current_user");
                   sessionStorage.removeItem("ctut_current_user");
                   router.replace("/dang-nhap");
-                  void supabase.auth.signOut({ scope: "local" });
+                  void Promise.allSettled([endImageSession(), supabase.auth.signOut({ scope: "local" })]);
                 }}
                 className="bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl border border-red-100 transition cursor-pointer whitespace-nowrap"
               >
@@ -1564,12 +1479,12 @@ export default function AdminDashboard() {
             </button>
           </div>
           <button
-            onClick={() => { setActiveTab("students"); setIsMobileNavOpen(false); }}
+            onClick={() => { setSelectedBranch(""); setActiveTab("students"); setIsMobileNavOpen(false); }}
             className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
               activeTab === "students" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
-            Quản lý Sinh viên & Lớp ({students.length})
+            Quản lý chi đoàn
           </button>
 
           <button
@@ -1583,12 +1498,12 @@ export default function AdminDashboard() {
 
           {currentUser?.role === "super_admin" && (
             <button
-              onClick={() => { setActiveTab("officers"); setIsMobileNavOpen(false); }}
+              onClick={() => { setSelectedBranch(""); setActiveTab("officers"); setIsMobileNavOpen(false); }}
               className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
                 activeTab === "officers" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
               }`}
             >
-              Cán bộ BCH Chi đoàn ({officers.length})
+              Cán bộ chi đoàn
             </button>
           )}
 
@@ -1618,7 +1533,7 @@ export default function AdminDashboard() {
               activeTab === "review" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
             }`}
           >
-            Duyệt ĐRL Chi Đoàn
+            BTV Đoàn khoa · Duyệt ĐRL
           </button>
 
           <button
@@ -1660,28 +1575,62 @@ export default function AdminDashboard() {
 
         <section className="min-w-0">
 
-        {/* TAB 1: SINH VIÊN */}
-        {activeTab === "students" && (
+        {(activeTab === "students" || activeTab === "officers") && !selectedBranch && (
+          <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
+            <h2 className="font-bold text-[#004A52]">Chọn chi đoàn</h2>
+            {currentUser?.role === "super_admin" && (
+              <form onSubmit={addClass} className="flex flex-wrap gap-2">
+                <input aria-label="Tên chi đoàn" required value={newClass} onChange={(e) => setNewClass(e.target.value)} placeholder="Tên chi đoàn mới" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                <button disabled={addingClass || Boolean(deletingBranch) || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{addingClass ? "Đang thêm..." : "Thêm chi đoàn"}</button>
+              </form>
+            )}
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {classNames.map((name) => (
+                <div key={name} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <button type="button" onClick={() => {
+                    setSelectedBranch(name);
+                    setStudentClassFilter(name);
+                    setEnrollmentClass(name);
+                    setStudentSearch("");
+                    setStudentDrlFilter("Tất cả");
+                  }} className="flex-1 text-left text-sm font-bold text-[#004A52]">
+                    {name}
+                    <span className="ml-2 text-xs font-normal text-slate-500">{students.filter((student) => student.student_class?.trim() === name).length} đoàn viên</span>
+                  </button>
+                  {currentUser?.role === "super_admin" && (
+                    <div className="flex shrink-0 gap-3 text-xs font-bold">
+                      {activeTab === "students" && <button type="button" disabled={Boolean(deletingBranch)} onClick={() => handleRenameClass(name)} className="text-[#007A87] disabled:opacity-50">Sửa tên</button>}
+                      <button type="button" aria-label={`Xóa chi đoàn ${name}`} disabled={addingClass || Boolean(deletingBranch)} onClick={() => handleDeleteBranch(name)} className="text-red-700 disabled:opacity-50">
+                        {deletingBranch === name ? "Đang xóa..." : "Xóa"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {activeTab === "officers" && <button type="button" onClick={() => setSelectedBranch(editorialBranch)} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-sm font-bold text-[#004A52]">Ban biên tập</button>}
+              {activeTab === "officers" && currentUser?.role === "super_admin" && (
+                <button type="button" onClick={() => setSelectedBranch(facultyBranch)} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-sm font-bold text-[#004A52]">Tài khoản BTV Đoàn khoa</button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {(activeTab === "students" || activeTab === "officers") && selectedBranch && (
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            <button onClick={() => { setEditingStudent(null); setEditingMssv(null); setSelectedBranch(""); }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#007A87]">← Quay lại danh sách chi đoàn</button>
+            <h2 className="font-bold text-[#004A52]">{selectedBranch === facultyBranch ? "BTV Đoàn khoa" : selectedBranch === editorialBranch ? "Ban biên tập" : "Chi đoàn " + selectedBranch}</h2>
+            {!isSpecialStaffGroup(selectedBranch) && <>
+              <button onClick={() => setActiveTab("students")} className={`rounded-lg px-3 py-2 text-xs font-bold ${activeTab === "students" ? "bg-[#007A87] text-white" : "bg-white text-[#007A87]"}`}>Quản lý đoàn viên</button>
+              <button onClick={() => setActiveTab("officers")} className={`rounded-lg px-3 py-2 text-xs font-bold ${activeTab === "officers" ? "bg-[#007A87] text-white" : "bg-white text-[#007A87]"}`}>Quản lý cán bộ chi đoàn</button>
+            </>}
+          </div>
+        )}
+
+        {activeTab === "students" && selectedBranch && (
           <div className="grid grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)] gap-4 items-start">
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-              <form onSubmit={addClass} className="space-y-1.5 border-b border-slate-100 pb-3">
-                <label htmlFor="new-class" className="text-xs font-bold text-[#004A52]">Thêm lớp học</label>
-                <div className="flex gap-1.5">
-                  <input id="new-class" required value={newClass} onChange={e => setNewClass(e.target.value)} placeholder="Tên lớp học" className="min-w-0 flex-1 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-[#007A87]" />
-                  <button disabled={addingClass || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50 whitespace-nowrap">{addingClass ? "Lưu…" : "Thêm"}</button>
-                </div>
-              </form>
-              <div className="space-y-1.5 border-b border-slate-100 pb-3">
-                <h3 className="text-xs font-bold text-[#004A52]">Danh sách lớp học ({classNames.length})</h3>
-                {classNames.length === 0 ? <p className="text-[11px] text-slate-400">Chưa có lớp học.</p> : classNames.map((name) => (
-                  <div key={name} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1.5 text-[11px]">
-                    <span className="min-w-0 truncate font-semibold text-slate-700">{name}</span>
-                    <button type="button" onClick={() => handleRenameClass(name)} className="shrink-0 font-bold text-[#007A87] hover:underline">Sửa</button>
-                  </div>
-                ))}
-              </div>
               <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 gap-2">
-                <h3 className="text-xs font-bold text-[#004A52]">Thêm sinh viên</h3>
+                <h3 className="text-xs font-bold text-[#004A52]">Thêm đoàn viên</h3>
                 <button
                   type="button"
                   onClick={handleDownloadSampleTemplate}
@@ -1691,13 +1640,6 @@ export default function AdminDashboard() {
                 </button>
               </div>
 
-              <label className="block text-[11px] font-bold text-slate-700">
-                Lớp nhận sinh viên *
-                <select required value={enrollmentClass} onChange={e => setEnrollmentClass(e.target.value)} className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
-                  <option value="">Chọn lớp học</option>
-                  {classNames.map(name => <option key={name} value={name}>{name}</option>)}
-                </select>
-              </label>
               <fieldset disabled={!enrollmentClass} className="space-y-3 disabled:opacity-60">
               <div className="hidden grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold text-slate-600">
                 <button type="button" onClick={() => setStudentInputMode("paste")} className={`py-1 rounded-lg transition ${studentInputMode === "paste" ? "bg-white text-[#EE6425] shadow-xs" : ""}`}>Excel</button>
@@ -1803,36 +1745,18 @@ export default function AdminDashboard() {
             <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200 shadow-sm min-w-0">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5 pb-3 border-b border-slate-200">
                 <h2 className="text-sm sm:text-base font-bold text-[#004A52]">
-                  Danh sách sinh viên ({visibleStudents.length})
+                  Danh sách đoàn viên ({visibleStudents.length})
                 </h2>
                 <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                   <button type="button" disabled={!visibleStudents.length} onClick={handleExportStudentList} className="rounded-xl border border-[#007A87]/25 bg-teal-50 px-3 py-2 text-[11px] font-bold text-[#00636D] transition hover:bg-teal-100 disabled:opacity-40">
                     Xuất danh sách sinh viên
                   </button>
-                  {students.length > 0 && !studentClassFilter && !studentSearch && (
-                    <button onClick={handleDeleteAllStudents} className="rounded-xl bg-red-600 px-3.5 py-2 text-xs font-bold text-white shadow transition hover:bg-red-700">
-                      Xóa tất cả danh sách
-                    </button>
-                  )}
+
                 </div>
               </div>
 
               {/* BỘ LỌC LỚP, CHỌN TRẠNG THÁI PHIẾU ĐRL & TÌM KIẾM SINH VIÊN */}
               <div className="grid grid-cols-1 gap-2.5 mb-4 sm:grid-cols-2 xl:grid-cols-4">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Lọc theo lớp học</label>
-                  <select
-                    value={studentClassFilter}
-                    onChange={e => setStudentClassFilter(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#EE6425]"
-                  >
-                    <option value="">Tất cả lớp ({students.length})</option>
-                    {classNames.map(name => {
-                      const count = students.filter(s => s.student_class?.trim() === name).length;
-                      return <option key={name} value={name}>{name} ({count})</option>;
-                    })}
-                  </select>
-                </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">Học kỳ xuất ĐRL</label>
                   <select
@@ -1904,11 +1828,6 @@ export default function AdminDashboard() {
                               <select value={editSoDoan} onChange={e => setEditSoDoan(e.target.value)} className="border border-slate-300 rounded-lg px-1.5 py-1.5 text-xs bg-white">
                                 <option value="Đã nộp">Đã nộp</option>
                                 <option value="Chưa nộp">Chưa nộp</option>
-                              </select>
-                              <select value={editDrlStatus} onChange={e => setEditDrlStatus(e.target.value)} className="border border-slate-300 rounded-lg px-1.5 py-1.5 text-xs bg-white">
-                                <option value="Chưa nộp">Chưa nộp</option>
-                                <option value="Đã nộp">Đã nộp</option>
-                                <option value="Đã duyệt">Đã duyệt</option>
                               </select>
                               <input type="date" value={editUnionDate} onChange={e => setEditUnionDate(e.target.value)} className="border border-slate-300 rounded-lg px-1 py-1.5 text-[11px] bg-white" />
                             </div>
@@ -2013,17 +1932,7 @@ export default function AdminDashboard() {
                                     <option value="Chưa nộp">Chưa nộp</option>
                                   </select>
                                 </td>
-                                <td className="py-1.5 px-1">
-                                  <select
-                                    value={editDrlStatus}
-                                    onChange={e => setEditDrlStatus(e.target.value)}
-                                    className="border border-slate-300 rounded-lg px-1 py-1 text-[11px] outline-none bg-white focus:border-[#EE6425]"
-                                  >
-                                    <option value="Chưa nộp">Chưa nộp</option>
-                                    <option value="Đã nộp">Đã nộp</option>
-                                    <option value="Đã duyệt">Đã duyệt</option>
-                                  </select>
-                                </td>
+                                <td className="py-1.5 px-1"><DRLStatusBadge status={drlStatus} size="sm" /></td>
                                 <td className="py-1.5 px-1">
                                   <input
                                     type="date"
@@ -2153,18 +2062,6 @@ export default function AdminDashboard() {
                         >
                           <option value="Đã nộp">Đã nộp</option>
                           <option value="Chưa nộp">Chưa nộp</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1">Phiếu ĐRL</label>
-                        <select
-                          value={editDrlStatus}
-                          onChange={e => setEditDrlStatus(e.target.value)}
-                          className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none bg-white focus:border-[#EE6425]"
-                        >
-                          <option value="Chưa nộp">Chưa nộp</option>
-                          <option value="Đã nộp">Đã nộp</option>
-                          <option value="Đã duyệt">Đã duyệt</option>
                         </select>
                       </div>
                     </div>
@@ -2386,101 +2283,8 @@ export default function AdminDashboard() {
         )}
 
         {/* TAB 3: CÁN BỘ BCH */}
-        {activeTab === "officers" && currentUser?.role === "super_admin" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <h2 className="text-base font-bold text-[#004A52]">Cấp tài khoản cho BCH Chi đoàn / Lớp</h2>
-              <form onSubmit={handleCreateOfficer} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Tên tài khoản đăng nhập *</label>
-                  <input type="text" required value={officerUser} onChange={(e) => setOfficerUser(e.target.value)} placeholder="VD: bch_tdhk24..." className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52]" />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Họ tên Cán bộ / Chức vụ *</label>
-                  <input type="text" required value={officerName} onChange={(e) => setOfficerName(e.target.value)} placeholder="VD: Nguyễn Văn A (Bí thư)" className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52]" />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Loại tài khoản *</label>
-                  <select value={officerType} onChange={(e) => setOfficerType(e.target.value as "branch" | "editor")} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52] bg-white">
-                    <option value="branch">Cán bộ BCH Chi đoàn</option>
-                    <option value="editor">Ban biên tập (chỉ đăng bài viết)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Gán lớp / Chi đoàn quản lý {officerType === "branch" ? "*" : "(không áp dụng)"}</label>
-                  <select
-                    required={officerType === "branch"}
-                    disabled={officerType === "editor"}
-                    value={officerClass}
-                    onChange={(e) => setOfficerClass(e.target.value)}
-                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52] bg-white"
-                  >
-                    <option value="">-- Chọn lớp cho cán bộ quản lý --</option>
-                    {classNames.map((name) => (
-                      <option key={name} value={name}>{name}</option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-slate-400 mt-1">{officerType === "editor" ? "Tài khoản không gắn với chi đoàn, chỉ quản lý bài viết." : "Cán bộ này chỉ thấy và chấm điểm rèn luyện cho sinh viên thuộc lớp được chọn."}</p>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Mật khẩu cấp *</label>
-                  <input type="password" required value={officerPass} onChange={(e) => setOfficerPass(e.target.value)} placeholder="Mật khẩu cán bộ" className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52]" />
-                </div>
-                <button type="submit" className="w-full bg-[#004A52] hover:bg-[#00343a] text-white font-bold py-2.5 rounded-xl transition text-xs uppercase shadow">
-                  {officerType === "editor" ? "Cấp tài khoản Ban biên tập" : "Cấp tài khoản Cán bộ Chi đoàn"}
-                </button>
-              </form>
-            </div>
-
-            <div className="lg:col-span-7 bg-white p-3.5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm">
-              <h2 className="text-base font-bold text-[#004A52] mb-4">Danh sách cán bộ BCH Chi đoàn ({officers.length})</h2>
-              {officers.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4">Chưa có tài khoản cán bộ nào.</p>
-              ) : (
-                <div className="overflow-x-auto -mx-3.5 px-3.5 sm:mx-0 sm:px-0">
-                  <table className="w-full text-left text-xs min-w-[520px]">
-                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                      <tr>
-                        <th className="p-2.5">Tài khoản</th>
-                        <th className="p-2.5">Cán bộ</th>
-                        <th className="p-2.5">Chi đoàn</th>
-                        <th className="p-2.5">Mật khẩu</th>
-                        <th className="p-2.5 text-center">Thao tác</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {officers.map((off) => (
-                        <tr key={off.id} className="hover:bg-slate-50">
-                          <td className="p-2.5 font-bold text-[#007A87]">{off.username}</td>
-                          <td className="p-2.5 font-medium text-slate-800">{off.full_name}</td>
-                          <td className="p-2.5 text-slate-600">
-                            {off.branch_class === "__BAN_BIEN_TAP__" ? <span className="rounded-lg bg-purple-50 px-2 py-1 font-bold text-purple-700">Ban biên tập</span> :
-                            <select
-                              aria-label={`Lớp quản lý của ${off.full_name}`}
-                              value={off.branch_class || ""}
-                              onChange={(e) => handleUpdateOfficerClass(off.id, e.target.value)}
-                              className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white outline-none focus:border-[#004A52] max-w-[200px]"
-                            >
-                              {off.branch_class && !classNames.includes(off.branch_class) && (
-                                <option value={off.branch_class}>{off.branch_class} (chưa khớp tên lớp)</option>
-                              )}
-                              {classNames.map((name) => (
-                                <option key={name} value={name}>{name}</option>
-                              ))}
-                            </select>}
-                          </td>
-                          <td className="p-2.5 font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded inline-block my-1">{off.password}</td>
-                          <td className="p-2.5 text-center">
-                            <button onClick={() => handleDeleteOfficer(off.id, off.full_name)} className="text-red-600 hover:text-red-800 font-bold hover:underline">Xóa</button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
+        {activeTab === "officers" && selectedBranch && currentUser?.role === "super_admin" && (
+          <BranchOfficers key={selectedBranch} branch={selectedBranch} administrator />
         )}
 
         {/* TAB 4: HỌC KỲ */}
@@ -2534,16 +2338,17 @@ export default function AdminDashboard() {
                           <td className="p-2.5 font-bold text-slate-800">{s.title}</td>
                           <td className="p-2.5 text-slate-500 font-mono text-[11px]">{s.start_date} đến {s.end_date}</td>
                           <td className="p-2.5 text-center">
-                            <span className={`px-2.5 py-1 rounded-full font-bold text-[10px] ${s.is_active ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                              {s.is_active ? "ĐANG MỞ" : "ĐÃ ĐÓNG"}
+                            <span className={`px-2.5 py-1 rounded-full font-bold text-[10px] ${s.is_active && Date.now() < semesterCloseTime(s) ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                              {s.is_active && Date.now() < semesterCloseTime(s) ? "ĐANG MỞ" : "ĐÃ ĐÓNG"}
                             </span>
                           </td>
                           <td className="p-2.5 text-center">
                             <button
-                              onClick={() => handleToggleSemesterActive(s.id, s.is_active)}
+                              onClick={() => handleCloseSemester(s.id)}
+                              disabled={!s.is_active || Date.now() >= semesterCloseTime(s)}
                               className={`px-3 py-1.5 rounded-lg font-bold text-[11px] text-white ${s.is_active ? "bg-red-500 hover:bg-red-600" : "bg-emerald-600 hover:bg-emerald-700"}`}
                             >
-                              {s.is_active ? "Khóa cổng" : "Mở cổng"}
+                              {s.is_active && Date.now() < semesterCloseTime(s) ? "Khóa cổng" : "Đã khóa"}
                             </button>
                           </td>
                         </tr>
@@ -2557,6 +2362,7 @@ export default function AdminDashboard() {
         )}
 
         {/* TAB 5: DUYỆT ĐRL */}
+        {activeTab === "review" && <FacultyReviews key={reviewSemester} semester={reviewSemester} onApproved={fetchAllData} />}
         {activeTab === "review" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -2764,8 +2570,7 @@ export default function AdminDashboard() {
                                 <tbody className="divide-y divide-slate-100">
                                   {section.items.map((item) => {
                                     const svVal = studentSubmission?.scores_detail?.[item.id] || 0;
-                                    const hasSubmitted = ["Đã nộp", "Đã duyệt"].includes(getDRLStatus(studentSubmission));
-                                    const classVal = officerScores[item.id] !== undefined ? officerScores[item.id] : (hasSubmitted ? svVal : 0);
+                                    const classVal = officerScores[item.id];
 
                                     return (
                                       <tr key={item.id} className="hover:bg-slate-50">
@@ -2778,17 +2583,7 @@ export default function AdminDashboard() {
                                         </td>
                                         <td className="py-3 px-3 text-center align-top pt-3">
                                           <div className="flex flex-col items-center">
-                                            <input
-                                              type="number"
-                                              min="0"
-                                              max={item.max}
-                                              value={classVal}
-                                              onChange={(e) => {
-                                                const val = Math.max(0, Number(e.target.value) || 0);
-                                                setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
-                                              }}
-                                              className="w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
-                                            />
+                                            <span className="font-mono font-bold text-[#EE6425]">{classVal ?? "—"}</span>
                                           </div>
                                         </td>
                                       </tr>
@@ -2808,13 +2603,6 @@ export default function AdminDashboard() {
                       <span className="block text-[9px] font-bold uppercase leading-tight text-slate-500">Tổng điểm lớp chấm chính thức</span>
                       <span className="text-lg font-black leading-tight text-[#EE6425]">{grandOfficerTotalScore} / 100 điểm</span>
                     </div>
-
-                    <button
-                      onClick={handleSendFinalScore}
-                      className="w-full rounded-lg bg-[#004A52] px-4 py-2 text-[10px] font-bold uppercase tracking-wide text-white shadow transition hover:bg-[#00343a] sm:w-auto"
-                    >
-                      Gửi bảng điểm chính thức về cho sinh viên
-                    </button>
                   </div>
                 </>
               ) : (
