@@ -58,6 +58,9 @@ export default function ChiDoanDashboard() {
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(false);
   const reviewRequest = useRef(0);
+  const reviewListHeading = useRef<HTMLHeadingElement>(null);
+  const reviewSheetHeading = useRef<HTMLHeadingElement>(null);
+  const reviewNextButton = useRef<HTMLButtonElement>(null);
   const attendanceMssvRef = useRef<Set<string>>(new Set());
   const [branchEvents, setBranchEvents] = useState<any[]>([]);
   const [selectedAttendanceEvent, setSelectedAttendanceEvent] = useState<any>(null);
@@ -80,6 +83,7 @@ export default function ChiDoanDashboard() {
   const [savingReview, setSavingReview] = useState(false);
   const [workflowError, setWorkflowError] = useState("");
   const [scoreSaveError, setScoreSaveError] = useState("");
+  const [scoreSaveSuccess, setScoreSaveSuccess] = useState(false);
   const branchReviews = useBranchReviews(currentOfficer ? reviewSemester : "", reviewRefresh);
   const branchReview = branchReviews?.data?.[0];
   const semester = semesters.find((row) => row.id === reviewSemester);
@@ -444,6 +448,20 @@ export default function ChiDoanDashboard() {
 
   const matchingStudents = searchStudents(statusFilteredStudents, reviewSearch);
 
+  const focusMobileReviewElement = (target: { current: HTMLElement | null }) => {
+    if (!window.matchMedia("(max-width: 1023px)").matches) return;
+    window.requestAnimationFrame(() => {
+      target.current?.focus({ preventScroll: true });
+      target.current?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
+  const handleBackToReviewList = () => {
+    reviewRequest.current++;
+    setSelectedStudent(null);
+    focusMobileReviewElement(reviewListHeading);
+  };
+
   const handleSelectStudent = async (st: any) => {
     if (
       currentOfficer?.role !== "super_admin" &&
@@ -455,6 +473,7 @@ export default function ChiDoanDashboard() {
     const request = ++reviewRequest.current;
     setSelectedStudent(null);
     setScoreSaveError("");
+    setScoreSaveSuccess(false);
     try {
       const { data: proofs } = await supabase
         .from("proofs")
@@ -489,6 +508,7 @@ export default function ChiDoanDashboard() {
         setStudentSubmission(null);
         setOfficerScores({});
       }
+      focusMobileReviewElement(reviewSheetHeading);
     } catch (e) {
       console.error(e);
     }
@@ -503,7 +523,13 @@ export default function ChiDoanDashboard() {
         approved,
       });
       if (error) return alert(error);
-      if (request === reviewRequest.current) void handleSelectStudent(selectedStudent);
+      if (request === reviewRequest.current) {
+        setStudentProofs((proofs) => approved === null
+          ? proofs.filter((proof) => proof.id !== proofId)
+          : proofs.map((proof) => proof.id === proofId
+            ? { ...proof, status: approved ? "Đã duyệt" : "Chờ duyệt" }
+            : proof));
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : "Không duyệt được minh chứng.");
     }
@@ -517,19 +543,34 @@ export default function ChiDoanDashboard() {
     if (!selectedStudent || gradeUnavailable || savingReview) return;
     setSavingReview(true);
     setScoreSaveError("");
+    setScoreSaveSuccess(false);
     try {
       const { error } = await changeBranchReview({
         semester: reviewSemester, action: "grade", mssv: selectedStudent.mssv, scores: reviewScores,
         submissionRevision: studentSubmission.submission_revision,
       });
-      if (error) return setScoreSaveError(error);
+      if (error) {
+        if (request === reviewRequest.current) setScoreSaveError(error);
+        return;
+      }
+      const savedSubmission = {
+        ...studentSubmission,
+        branch_score: grandOfficerTotalScore,
+        branch_scores_detail: reviewScores,
+      };
       setSubmissionsMap((previous) => ({
         ...previous,
-        [`${selectedStudent.mssv}_${reviewSemester}`]: { ...studentSubmission, branch_score: grandOfficerTotalScore },
+        [`${selectedStudent.mssv}_${reviewSemester}`]: savedSubmission,
       }));
-      if (request === reviewRequest.current) void handleSelectStudent(selectedStudent);
+      if (request === reviewRequest.current) {
+        setStudentSubmission(savedSubmission);
+        setScoreSaveSuccess(true);
+        focusMobileReviewElement(reviewNextButton);
+      }
     } catch (err) {
-      setScoreSaveError(err instanceof Error ? err.message : "Không lưu được điểm.");
+      if (request === reviewRequest.current) {
+        setScoreSaveError(err instanceof Error ? err.message : "Không lưu được điểm.");
+      }
     } finally {
       setSavingReview(false);
     }
@@ -753,9 +794,9 @@ export default function ChiDoanDashboard() {
 
         {activeSection === "review" && <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* CỘT TRÁI: DANH SÁCH SINH VIÊN LỚP */}
-          <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+          <div className={`lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4 ${selectedStudent ? "hidden lg:block" : ""}`}>
             <div className="flex justify-between items-center pb-2 border-b border-slate-100 gap-2">
-              <h3 className="text-sm font-black text-[#004A52] uppercase">Danh sách sinh viên lớp</h3>
+              <h3 ref={reviewListHeading} tabIndex={-1} className="scroll-mt-4 text-sm font-black text-[#004A52] uppercase">Danh sách sinh viên lớp</h3>
               <select
                 aria-label="Học kỳ chấm điểm rèn luyện"
                 value={reviewSemester}
@@ -838,22 +879,23 @@ export default function ChiDoanDashboard() {
                   const sub = getStudentSub(st.mssv);
                   const stStatus = reviewStatus(sub);
                   return (
-                    <div
+                    <button
                       key={st.mssv}
+                      type="button"
                       onClick={() => handleSelectStudent(st)}
-                      className={`p-3 rounded-2xl border cursor-pointer transition text-xs flex justify-between items-center gap-2 ${
+                      className={`w-full p-3 rounded-2xl border cursor-pointer transition text-left text-xs flex justify-between items-center gap-2 ${
                         selectedStudent?.mssv === st.mssv
                           ? "bg-orange-50 border-[#EE6425] shadow-xs"
                           : "bg-slate-50 border-slate-200 hover:bg-slate-100"
                       }`}
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-bold text-slate-800 truncate">{st.full_name}</div>
-                        <div className="text-slate-500 font-mono text-[11px] mt-0.5">{st.mssv} - {st.student_class}</div>
-                      </div>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-bold text-slate-800 truncate">{st.full_name}</span>
+                        <span className="block text-slate-500 font-mono text-[11px] mt-0.5">{st.mssv} - {st.student_class}</span>
+                      </span>
                       <DRLStatusBadge status={stStatus} size="sm" />
                       {stStatus === "Đã nộp" && sub?.branch_score != null && <span className="text-[10px] font-bold text-teal-700">Chi đoàn đã chấm</span>}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -861,13 +903,20 @@ export default function ChiDoanDashboard() {
           </div>
 
           {/* CỘT PHẢI: CHI TIẾT DUYỆT MINH CHỨNG & BẢNG CHẤM ĐIỂM CHI TIẾT */}
-          <div className="lg:col-span-8 bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6">
+          <div className={`min-w-0 lg:col-span-8 bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6 ${selectedStudent ? "" : "hidden lg:block"}`}>
             {selectedStudent ? (
               <>
+                <button
+                  type="button"
+                  onClick={handleBackToReviewList}
+                  className="min-h-11 rounded-xl border border-slate-200 px-3 text-xs font-bold text-[#004A52] lg:hidden"
+                >
+                  ← Danh sách đoàn viên
+                </button>
                 <div className="flex justify-between items-center border-b border-slate-100 pb-3 gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-black text-[#004A52] uppercase">
+                      <h2 ref={reviewSheetHeading} tabIndex={-1} className="scroll-mt-20 text-sm font-black text-[#004A52] uppercase">
                         Chấm điểm cho: {selectedStudent.full_name}
                       </h2>
                       <DRLStatusBadge status={reviewStatus(studentSubmission)} size="sm" />
@@ -917,7 +966,7 @@ export default function ChiDoanDashboard() {
                 <div className="space-y-4 pt-2">
                   <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
 
-                  <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
+                  <div className="space-y-6 lg:max-h-[500px] lg:overflow-y-auto lg:pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
                       const secScore = getDrlSectionScore(section, reviewScores);
                       return (
@@ -930,12 +979,12 @@ export default function ChiDoanDashboard() {
                           </div>
 
                           <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs min-w-[500px]">
+                            <table className="w-full text-left text-xs sm:min-w-[500px]">
                               <thead>
                                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-[11px]">
-                                  <th className="py-2.5 px-3 w-7/12">Nội dung đánh giá</th>
-                                  <th className="py-2.5 px-2 text-center w-20">SV tự chấm</th>
-                                  <th className="py-2.5 px-3 text-center w-28 text-[#EE6425]">Lớp chấm (đ)</th>
+                                  <th className="py-2.5 px-2 sm:px-3 sm:w-7/12">Nội dung đánh giá</th>
+                                  <th className="py-2.5 px-1 sm:px-2 text-center sm:w-20">SV tự chấm</th>
+                                  <th className="py-2.5 px-1 sm:px-3 text-center sm:w-28 text-[#EE6425]">Lớp chấm (đ)</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
@@ -945,14 +994,14 @@ export default function ChiDoanDashboard() {
 
                                   return (
                                     <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
-                                      <td className="py-3 px-3 text-slate-700">
+                                      <td className="py-3 px-2 sm:px-3 text-slate-700">
                                         <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                         <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.fixedScore === undefined ? item.subtext : !gradeUnavailable ? "Điểm cố định" : ""}</span>
                                       </td>
-                                      <td className="py-3 px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
+                                      <td className="py-3 px-1 sm:px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
                                         {svVal} đ
                                       </td>
-                                      <td className="py-3 px-3 text-center align-top pt-3">
+                                      <td className="py-3 px-1 sm:px-3 text-center align-top pt-3">
                                         <div className="flex flex-col items-center">
                                           <input
                                             type="number"
@@ -963,8 +1012,9 @@ export default function ChiDoanDashboard() {
                                             onChange={(e) => {
                                               const val = Math.max(0, Number(e.target.value) || 0);
                                               setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
+                                              setScoreSaveSuccess(false);
                                             }}
-                                            className="w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
+                                            className="w-12 sm:w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
                                           />
                                         </div>
                                       </td>
@@ -994,12 +1044,25 @@ export default function ChiDoanDashboard() {
                       disabled={Boolean(gradeUnavailable) || savingReview}
                       className="disabled:opacity-50 w-full sm:w-auto px-8 py-3.5 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow transition uppercase tracking-wider"
                     >
-                      {savingReview ? "Đang lưu..." : "Lưu điểm chi đoàn"}
+                      {savingReview ? "Đang lưu..." : "Duyệt và lưu điểm"}
                     </button>
                     {gradeUnavailable && <p className="text-xs text-slate-600">{gradeUnavailable}</p>}
                     {scoreSaveError && <p role="alert" className="text-xs text-red-700">{scoreSaveError}</p>}
                   </div>
                 </div>
+                {scoreSaveSuccess && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+                    <p role="status" className="font-bold">Đã lưu điểm chi đoàn thành công.</p>
+                    <button
+                      ref={reviewNextButton}
+                      type="button"
+                      onClick={handleBackToReviewList}
+                      className="min-h-11 w-full rounded-lg bg-emerald-800 px-4 py-2 font-bold text-white hover:bg-emerald-900 sm:w-auto"
+                    >
+                      Quay lại chấm tiếp
+                    </button>
+                  </div>
+                )}
               </>
             ) : (
               <div className="py-24 text-center text-xs text-slate-400">
