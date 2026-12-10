@@ -12,7 +12,8 @@ import { supabase } from "@/lib/supabase";
 import { ProofLinks } from "@/components/ProofLinks";
 import { searchStudents } from "@/lib/student-search";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
-import { DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
+import { drlFormProofSource } from "@/lib/drl-proof-scores";
+import { DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { getEventQr } from "@/lib/event-qr";
 
 function formatAttendanceDateTime(value: unknown) {
@@ -508,7 +509,8 @@ export default function ChiDoanDashboard() {
     }
   };
 
-  const grandOfficerTotalScore = getDrlTotalScore(officerScores);
+  const reviewScores = gradeUnavailable ? officerScores : { ...officerScores, ...DRL_FIXED_SCORES };
+  const grandOfficerTotalScore = getDrlTotalScore(reviewScores);
 
   const handleSaveBranchScore = async () => {
     const request = reviewRequest.current;
@@ -517,7 +519,7 @@ export default function ChiDoanDashboard() {
     setScoreSaveError("");
     try {
       const { error } = await changeBranchReview({
-        semester: reviewSemester, action: "grade", mssv: selectedStudent.mssv, scores: officerScores,
+        semester: reviewSemester, action: "grade", mssv: selectedStudent.mssv, scores: reviewScores,
         submissionRevision: studentSubmission.submission_revision,
       });
       if (error) return setScoreSaveError(error);
@@ -888,7 +890,7 @@ export default function ChiDoanDashboard() {
                         <div key={pIdx} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                           <div>
                             <span className="font-bold text-slate-800 block">{p.title}</span>
-                            <span className="text-[11px] text-slate-500">{p.category_code} (+{p.points}đ)</span>
+                            <span className="text-[11px] text-slate-500">{p.category_code}{p.source !== drlFormProofSource && ` (+${p.points}đ)`}</span>
                           </div>
                           <div className="flex items-center gap-2">
                             <ProofLinks value={p.image} />
@@ -917,7 +919,7 @@ export default function ChiDoanDashboard() {
 
                   <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
-                      const secScore = getDrlSectionScore(section, officerScores);
+                      const secScore = getDrlSectionScore(section, reviewScores);
                       return (
                         <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                           <div className="bg-slate-100 p-3 sm:p-3.5 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs font-black text-[#004A52]">
@@ -939,16 +941,13 @@ export default function ChiDoanDashboard() {
                               <tbody className="divide-y divide-slate-100">
                                 {section.items.map((item) => {
                                   const svVal = studentSubmission?.scores_detail?.[item.id] || 0;
-                                  // Không có phiếu SV thì cột lớp chấm bắt đầu từ 0;
-                                  // có phiếu thì mặc định theo điểm SV tự chấm.
-                                  const hasSubmitted = ["Đã nộp", "Đã duyệt"].includes(getDRLStatus(studentSubmission));
-                                  const classVal = officerScores[item.id] !== undefined ? officerScores[item.id] : (hasSubmitted ? svVal : 0);
+                                  const classVal = reviewScores[item.id] ?? svVal;
 
                                   return (
                                     <tr key={item.id} className="hover:bg-slate-50">
                                       <td className="py-3 px-3 text-slate-700">
                                         <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
-                                        <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.subtext}</span>
+                                        <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.fixedScore === undefined ? item.subtext : !gradeUnavailable ? "Điểm cố định" : ""}</span>
                                       </td>
                                       <td className="py-3 px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
                                         {svVal} đ
@@ -957,7 +956,7 @@ export default function ChiDoanDashboard() {
                                         <div className="flex flex-col items-center">
                                           <input
                                             type="number"
-                                            disabled={Boolean(gradeUnavailable) || savingReview}
+                                            disabled={item.fixedScore !== undefined || Boolean(gradeUnavailable) || savingReview}
                                             min="0"
                                             step="any"
                                             value={classVal}

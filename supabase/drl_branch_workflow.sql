@@ -80,6 +80,10 @@ returns trigger language plpgsql security definer set search_path = public as $$
 declare
   semester public.drl_semesters%rowtype;
   member public.students%rowtype;
+  fixed_criteria constant text[] := array['2_1', '2_2', '2_3', '2_4', '2_5', '2_6', '2_7', '2_8'];
+  score_details jsonb;
+  previous_section_two numeric;
+  update_scores boolean := tg_op = 'INSERT';
 begin
   if current_setting('role', true) not in ('anon', 'authenticated') then
     if tg_op = 'DELETE' then return old; end if;
@@ -120,15 +124,39 @@ begin
       or new.submission_revision is distinct from old.submission_revision then
       raise exception 'Phiếu nộp không được sửa điểm chi đoàn chấm.';
     end if;
-    -- Nếu đoàn viên sửa phiếu trước khi Bí thư gửi, chi đoàn cần chấm lại nội dung mới.
-    if new.self_score is distinct from old.self_score
-      or new.scores_detail::jsonb is distinct from old.scores_detail::jsonb
-      or new.proofs_detail::jsonb is distinct from old.proofs_detail::jsonb
-      or btrim(old.student_class) is distinct from btrim(member.student_class) then
-      new.branch_score := null;
-      new.branch_scores_detail := null;
-      new.submission_revision := old.submission_revision + 1;
+    update_scores := new.self_score is distinct from old.self_score
+      or new.scores_detail::jsonb is distinct from old.scores_detail::jsonb;
+  end if;
+
+  if update_scores then
+    score_details := coalesce(new.scores_detail::jsonb, '{}'::jsonb);
+    if jsonb_typeof(score_details) <> 'object' then
+      raise exception 'Chi tiết điểm của phiếu không hợp lệ.';
     end if;
+    select least(25, coalesce(sum(case when jsonb_typeof(value) = 'number'
+      then greatest(0, (value #>> '{}')::numeric) else 0 end), 0))
+      into previous_section_two
+      from jsonb_each(score_details)
+      where key = any(fixed_criteria);
+
+    score_details := score_details || (select jsonb_object_agg(item_id, 5) from unnest(fixed_criteria) as item_id);
+    if jsonb_typeof(score_details->'extraPoints') = 'object' then
+      score_details := jsonb_set(score_details, '{extraPoints}', (score_details->'extraPoints') - fixed_criteria);
+    end if;
+    new.scores_detail := score_details;
+    new.self_score := least(100, greatest(0, coalesce(new.self_score, 0) - previous_section_two) + 25);
+  end if;
+
+  -- Nếu đoàn viên sửa phiếu trước khi Bí thư gửi, chi đoàn cần chấm lại nội dung mới.
+  if tg_op = 'UPDATE' and (
+    new.self_score is distinct from old.self_score
+    or new.scores_detail::jsonb is distinct from old.scores_detail::jsonb
+    or new.proofs_detail::jsonb is distinct from old.proofs_detail::jsonb
+    or btrim(old.student_class) is distinct from btrim(member.student_class)
+  ) then
+    new.branch_score := null;
+    new.branch_scores_detail := null;
+    new.submission_revision := old.submission_revision + 1;
   end if;
   new.student_class := btrim(member.student_class);
   new.student_name := member.full_name;

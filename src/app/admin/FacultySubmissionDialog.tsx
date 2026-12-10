@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
+import { drlFormProofSource } from "@/lib/drl-proof-scores";
 import { criterionCode, DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 import { getFacultySubmission } from "./branch-actions";
 
@@ -19,7 +20,7 @@ function EvidenceLinks({ evidence, attached }: { evidence: Evidence[]; attached?
       {evidence.map((proof) => (
         <div key={proof.id} className="text-xs">
           <span className="font-semibold text-slate-700">{proof.title}</span>
-          <span className="ml-1 text-slate-500">· {proof.points ?? 0} đ · {proof.status || "Chờ duyệt"}</span>
+          <span className="ml-1 text-slate-500">{proof.source !== drlFormProofSource && `· ${proof.points ?? 0} đ `}· {proof.status || "Chờ duyệt"}</span>
         </div>
       ))}
       <ProofLinks value={links.join("\n")} />

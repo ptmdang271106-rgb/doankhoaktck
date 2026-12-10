@@ -170,7 +170,7 @@ export async function getFacultySubmission(semester: string, branch: string, mss
   const [submission, proofs] = await Promise.all([
     db.from("drl_submissions").select("scores_detail,proofs_detail")
       .eq("semester_id", semester).eq("mssv", mssv).maybeSingle(),
-    db.from("proofs").select("id,title,category_code,points,status,image")
+    db.from("proofs").select("id,title,category_code,points,status,image,source")
       .eq("semester_id", semester).eq("mssv", mssv)
       .lte("created_at", review.sent_at).order("created_at", { ascending: false }),
   ]);
@@ -215,7 +215,7 @@ export async function changeBranchReview(input: {
     details._submission_revision = input.submissionRevision;
     for (const section of DRL_SECTIONS_FULL) {
       for (const item of section.items) {
-        const value = input.scores?.[item.id] ?? 0;
+        const value = item.fixedScore ?? input.scores?.[item.id] ?? 0;
         if (!Number.isFinite(value) || value < 0) return { error: "Điểm tiêu chí không hợp lệ." };
         details[item.id] = value;
       }

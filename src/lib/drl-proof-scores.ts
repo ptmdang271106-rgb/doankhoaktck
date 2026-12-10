@@ -1,5 +1,12 @@
+export const drlFormProofSource = "Phiếu đánh giá ĐRL";
+
 export function isCriterionProof(source: unknown) {
-  return source === "Phiếu đánh giá ĐRL" || source === "Hoạt động ngoài khoa";
+  return source === drlFormProofSource || source === "Hoạt động ngoài khoa";
+}
+
+export function getProofCriterionId(categoryCode: unknown, itemIdsByCode: ReadonlyMap<string, string>) {
+  const code = String(categoryCode ?? "").trim().toUpperCase().replace(/\s*\.\s*/g, ".");
+  return itemIdsByCode.get(code);
 }
 
 export function criterionScore(proofPoints: number, extraPoints: number) {
@@ -21,10 +28,12 @@ export function readExtraPoints(
 export function criterionProofPoints(
   proofs: { source: unknown; category_code: string; points: unknown; image: unknown }[],
   itemIdsByCode: ReadonlyMap<string, string>,
+  { includeLegacyAttachmentPoints = false }: { includeLegacyAttachmentPoints?: boolean } = {},
 ) {
   const points: Record<string, number> = {};
   for (const proof of proofs) {
-    const itemId = itemIdsByCode.get(proof.category_code);
+    if (!includeLegacyAttachmentPoints && proof.source === drlFormProofSource) continue;
+    const itemId = getProofCriterionId(proof.category_code, itemIdsByCode);
     if (!itemId || !isCriterionProof(proof.source) || typeof proof.image !== "string" || !proof.image.trim()) continue;
     const value = Number(proof.points);
     if (Number.isFinite(value) && value > 0) points[itemId] = (points[itemId] ?? 0) + value;

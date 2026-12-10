@@ -1,6 +1,6 @@
 "use client";
 
-import { criterionProofPoints, criterionScore, isCriterionProof, readExtraPoints } from "@/lib/drl-proof-scores";
+import { criterionProofPoints, criterionScore, drlFormProofSource, getProofCriterionId, isCriterionProof, readExtraPoints } from "@/lib/drl-proof-scores";
 import { semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
@@ -9,7 +9,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
-import { criterionCode, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, type DRLCriterionItem } from "@/lib/drl-criteria";
+import { criterionCode, DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, type DRLCriterionItem } from "@/lib/drl-criteria";
 import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
 
@@ -48,13 +48,20 @@ const PROOF_CATEGORY_SECTIONS = DRL_SECTIONS.map((section) => ({
     label: `${criterionCode(item.id)}. ${item.title.replace(/^\d+\.\s*/, "")}`,
     subtext: item.subtext,
     suggestedPoints: item.suggestedProofPoints,
+    fixedScore: item.fixedScore,
   })),
 }));
+
+const proofCriteriaById = new Map(PROOF_CATEGORY_SECTIONS.flatMap((section) =>
+  section.items.map((item) => [item.id, item] as const)
+));
+
 
 export default function CongDRLPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<"proof" | "form" | "result">("proof");
+  const [requestedCriterion, setRequestedCriterion] = useState<string | null>(null);
 
   const [semesters, setSemesters] = useState<any[]>([]);
   const [selectedSemester, setSelectedSemester] = useState("");
@@ -69,14 +76,12 @@ export default function CongDRLPage() {
   const [loading, setLoading] = useState(true);
 
   const [proofTitle, setProofTitle] = useState("");
-  const [proofCategory, setProofCategory] = useState(PROOF_CATEGORY_SECTIONS[0].items[0].label);
+  const [proofCriterionId, setProofCriterionId] = useState(PROOF_CATEGORY_SECTIONS[0].items[0].id);
   const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].suggestedPoints);
   const [proofUrl, setProofUrl] = useState("");
   const [submittingProof, setSubmittingProof] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
-  const selectedProofCriterion = PROOF_CATEGORY_SECTIONS
-    .flatMap((section) => section.items)
-    .find((item) => item.label === proofCategory) || PROOF_CATEGORY_SECTIONS[0].items[0];
+  const selectedProofCriterion = proofCriteriaById.get(proofCriterionId) ?? PROOF_CATEGORY_SECTIONS[0].items[0];
   const uploadedProofCount = proofUrls(proofUrl).filter((url) =>
     /^https?:\/\/(?:res\.cloudinary\.com|media\.khanhduy\.id\.vn)\//i.test(url),
   ).length;
@@ -87,7 +92,7 @@ export default function CongDRLPage() {
   const [pendingProofToDelete, setPendingProofToDelete] = useState<string | null>(null);
   const [deletingPendingProof, setDeletingPendingProof] = useState(false);
   const [pendingSavedProof, setPendingSavedProof] = useState<any>(null);
-  const [notice, setNotice] = useState<{ type: "success" | "error"; title: string; message: string } | null>(null);
+  const [notice, setNotice] = useState<{ type: "success" | "error"; title: string; message: string; criterionId?: string } | null>(null);
   const draftReadyRef = useRef<string | null>(null);
   const draftDirtyRef = useRef(false);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
@@ -102,6 +107,7 @@ export default function CongDRLPage() {
   const drlDisplayStatus = savedStatus === "Đã nộp" && selectedPortal?.branchLocked
     ? "BCH Chi đoàn đã duyệt" : savedStatus;
   const [finalScore, setFinalScore] = useState<number | null>(null);
+  const [submittedScores, setSubmittedScores] = useState<Record<string, number> | null>(null);
 
   const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
 
@@ -210,6 +216,7 @@ export default function CongDRLPage() {
     setExtraPoints({});
     setScoreInput(null);
     setScoreError(null);
+    setSubmittedScores(null);
     setProofs([]);
     setItemProofs(draft?.itemProofs || {});
     try {
@@ -237,9 +244,15 @@ export default function CongDRLPage() {
         ? draft.extraPoints ? { extraPoints: draft.extraPoints } : draft.scores
         : drlData?.scores_detail;
       draftDirtyRef.current = Boolean(draft);
-      setExtraPoints(readExtraPoints(previousScores, criterionProofPoints(proofData || [], itemIdsByCode)));
+      // Các phiếu cũ chỉ lưu tổng điểm tiêu chí đã gồm điểm tự cộng khi đính kèm tệp.
+      const legacyProofPoints = criterionProofPoints(proofData || [], itemIdsByCode, { includeLegacyAttachmentPoints: true });
+      setExtraPoints(Object.fromEntries(
+        Object.entries(readExtraPoints(previousScores, legacyProofPoints))
+          .filter(([itemId]) => !Object.hasOwn(DRL_FIXED_SCORES, itemId))
+      ));
 
       if (drlData) {
+        setSubmittedScores(drlData.scores_detail || {});
         const status = getDRLStatus(drlData);
         setDrlStatus(status);
         setSavedStatus(getDRLWorkflowStatus(drlData));
@@ -260,19 +273,65 @@ export default function CongDRLPage() {
   };
 
 
+  useEffect(() => {
+    if (activeTab !== "form" || !requestedCriterion) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = [
+        document.getElementById(`drl-mobile-${requestedCriterion}`),
+        document.getElementById(`drl-desktop-${requestedCriterion}`),
+      ].find((row) => row?.getClientRects().length);
+      if (target) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "center" });
+      }
+      setRequestedCriterion(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTab, requestedCriterion]);
+
+  const openFormCriterion = (itemId: string) => {
+    setNotice(null);
+    setRequestedCriterion(itemId);
+    setActiveTab("form");
+  };
+
+  const renderProofCriterion = (source: unknown, categoryCode: unknown) => {
+    const itemId = isCriterionProof(source) ? getProofCriterionId(categoryCode, itemIdsByCode) : undefined;
+    if (!itemId) return String(categoryCode ?? "");
+    const code = criterionCode(itemId);
+    return (
+      <button type="button" aria-label={`Xem mục ${code} trong phiếu ĐRL`} onClick={() => openFormCriterion(itemId)} className="font-semibold text-[#007A87] underline underline-offset-2">
+        {code}
+      </button>
+    );
+  };
+
   const proofPointsByItem = criterionProofPoints(proofs, itemIdsByCode);
   const savedProofLinks: Record<string, string> = {};
   for (const proof of proofs) {
-    const itemId = itemIdsByCode.get(proof.category_code);
+    const itemId = getProofCriterionId(proof.category_code, itemIdsByCode);
     if (itemId && isCriterionProof(proof.source) && proof.image) {
       savedProofLinks[itemId] = combineProofs(savedProofLinks[itemId], proof.image);
     }
   }
   const itemScores: Record<string, number> = Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
-    section.items.map((item) => [item.id, criterionScore(proofPointsByItem[item.id] ?? 0, extraPoints[item.id] ?? 0)])
+    section.items.map((item) => {
+      if (item.fixedScore !== undefined) {
+        const score = !isSemesterOpen && submittedScores ? Number(submittedScores[item.id]) || 0 : item.fixedScore;
+        return [item.id, score];
+      }
+      return [item.id, criterionScore(proofPointsByItem[item.id] ?? 0, extraPoints[item.id] ?? 0)];
+    })
   ));
 
   const renderCriterionScore = (item: DRLCriterionItem) => {
+    if (item.fixedScore !== undefined) {
+      return (
+        <span className="inline-flex h-8 w-14 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 font-bold text-slate-700">
+          {itemScores[item.id]}
+        </span>
+      );
+    }
     const evidenceScore = proofPointsByItem[item.id] ?? 0;
     const additionalScore = extraPoints[item.id] ?? 0;
     const totalScore = itemScores[item.id];
@@ -326,6 +385,11 @@ export default function CongDRLPage() {
             Đã thêm {additionalScore} đ. Nhập 0 để xóa.
           </span>
         )}
+        {totalScore > 0 && (
+          <span className="mt-1 block text-[10px] font-semibold text-teal-700">
+            {evidenceScore > 0 && `Tối thiểu ${evidenceScore} đ · `}Tổng {totalScore} đ
+          </span>
+        )}
       </>
     );
   };
@@ -345,12 +409,12 @@ export default function CongDRLPage() {
     }
   };
 
-  const handleFileUploadItem = async (itemId: string, itemTitle: string, suggestedProofPoints: number, e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUploadItem = async (itemId: string, itemTitle: string, e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.currentTarget.files || []);
     e.currentTarget.value = "";
     if (!files.length) return;
 
-    if (!isSemesterOpen) return;
+    if (!isSemesterOpen || loading || submittingProof || uploadingItemId) return;
     setUploadingItemId(itemId);
     try {
       const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
@@ -361,9 +425,9 @@ export default function CongDRLPage() {
         title: itemTitle,
         category_code: criterionCode(itemId),
         semester_id: selectedSemester,
-        points: suggestedProofPoints,
+        points: 0,
         image: uploadedUrl,
-        source: "Phiếu đánh giá ĐRL",
+        source: drlFormProofSource,
         status: "Đã nạp theo phiếu",
         created_at: new Date().toISOString(),
       };
@@ -374,7 +438,7 @@ export default function CongDRLPage() {
       if (error) throw new Error(error.message);
       setProofs(prev => [savedRecords?.[0] || record, ...prev]);
       markDraftDirty();
-      setNotice({ type: "success", title: "Tải minh chứng thành công", message: "Tệp đã được lưu và ghi nhận vào tiêu chí đã chọn." });
+      setNotice({ type: "success", title: "Tải minh chứng thành công", message: "Tệp đã được đính kèm. Bạn có thể nhập điểm cho tiêu chí đã chọn." });
     } catch (error) {
       setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     } finally {
@@ -407,7 +471,7 @@ export default function CongDRLPage() {
 
       setProofs((prev) => prev.filter((item) => Number(item.id) !== proofId));
 
-      const itemId = itemIdsByCode.get(proof.category_code);
+      const itemId = getProofCriterionId(proof.category_code, itemIdsByCode);
       const nextItemProofs = { ...itemProofs };
       if (itemId && itemProofs[itemId]) {
         const remainingUrls = proofUrls(itemProofs[itemId]).filter((u) => !proofUrls(proof.image).includes(u));
@@ -455,10 +519,9 @@ export default function CongDRLPage() {
   // Xóa minh chứng ngay tại tiêu chí trong phiếu DRL và đồng bộ với danh sách minh chứng.
   const handleRemoveItemProof = async (itemId: string, url: string) => {
     if (!isSemesterOpen) return;
-    const categoryCode = criterionCode(itemId);
     const affectedProofs = proofs.filter((proof) =>
       isCriterionProof(proof.source) &&
-      proof.category_code === categoryCode &&
+      getProofCriterionId(proof.category_code, itemIdsByCode) === itemId &&
       proofUrls(proof.image).includes(url),
     );
     const nextUrls = proofUrls(itemProofs[itemId]).filter((item) => item !== url);
@@ -503,13 +566,14 @@ export default function CongDRLPage() {
 
   const handleUploadProofTab1 = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSemesterOpen) return;
+    if (!isSemesterOpen || loading || submittingProof || uploadingFile || uploadingItemId) return;
 
     if (!proofUrls(proofUrl).length || proofUrls(proofUrl).some(url => !/^https?:\/\//i.test(url))) {
       setNotice({ type: "error", title: "Liên kết chưa hợp lệ", message: "Vui lòng nhập một liên kết http hoặc https trên mỗi dòng." });
       return;
     }
-    if (!Number.isFinite(proofPoints) || proofPoints < 0) {
+    const evidencePoints = selectedProofCriterion.fixedScore === undefined ? proofPoints : 0;
+    if (!Number.isFinite(evidencePoints) || evidencePoints < 0) {
       setNotice({ type: "error", title: "Điểm minh chứng chưa hợp lệ", message: "Vui lòng nhập số điểm từ 0 trở lên." });
       return;
     }
@@ -521,7 +585,7 @@ export default function CongDRLPage() {
         title: proofTitle,
         category_code: criterionCode(selectedProofCriterion.id),
         semester_id: selectedSemester,
-        points: proofPoints,
+        points: evidencePoints,
         image: await storeProofImages(proofUrl),
         source: "Hoạt động ngoài khoa",
         status: "Chờ duyệt",
@@ -531,7 +595,14 @@ export default function CongDRLPage() {
       const { data: savedProof, error } = await supabase.from("proofs").insert([newProof]).select("*").single();
       if (error) throw new Error(error.message);
       setProofs((previous) => [savedProof, ...previous]);
-      setNotice({ type: "success", title: "Nộp minh chứng thành công", message: "Ảnh và điểm tự chấm đã cập nhật tại tiêu chí đã chọn. BCH Chi đoàn sẽ kiểm tra minh chứng." });
+      setNotice({
+        type: "success",
+        title: "Nộp minh chứng thành công",
+        message: evidencePoints > 0
+          ? `Minh chứng đã xuất hiện ở mục ${newProof.category_code} trong phiếu ĐRL và được tính ${evidencePoints} điểm đề xuất.`
+          : `Minh chứng đã được đính kèm vào mục ${newProof.category_code} trong phiếu ĐRL.`,
+        criterionId: selectedProofCriterion.id,
+      });
       setProofTitle("");
       setProofUrl("");
     } catch (err: any) {
@@ -760,20 +831,19 @@ export default function CongDRLPage() {
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Thuộc hạng mục tiêu chí *</label>
                     <select
-                      value={proofCategory}
+                      value={proofCriterionId}
                       onChange={(e) => {
-                        setProofCategory(e.target.value);
-                        const selected = PROOF_CATEGORY_SECTIONS
-                          .flatMap((section) => section.items)
-                          .find((item) => item.label === e.target.value);
-                        if (selected) setProofPoints(selected.suggestedPoints);
+                        const selected = proofCriteriaById.get(e.target.value);
+                        if (!selected) return;
+                        setProofCriterionId(selected.id);
+                        setProofPoints(selected.fixedScore === undefined ? selected.suggestedPoints : 0);
                       }}
                       className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 outline-none focus:border-[#EE6425] bg-white text-slate-700"
                     >
                       {PROOF_CATEGORY_SECTIONS.map((section) => (
                         <optgroup key={section.id} label={section.label}>
                           {section.items.map((item) => (
-                            <option key={item.id} value={item.label}>
+                            <option key={item.id} value={item.id}>
                               {item.label}
                             </option>
                           ))}
@@ -782,22 +852,25 @@ export default function CongDRLPage() {
                     </select>
                     <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-[11px] leading-5 text-amber-900">
                       <div className="font-black uppercase tracking-wide text-[#EE6425]">Hướng dẫn chấm điểm</div>
-                      <p className="mt-0.5">{selectedProofCriterion.subtext}</p>
-
+                      <p className="mt-0.5">{selectedProofCriterion.fixedScore === undefined
+                        ? selectedProofCriterion.subtext
+                        : `Tiêu chí này cố định ${selectedProofCriterion.fixedScore} điểm. Tệp tải lên dùng để đính kèm minh chứng.`}</p>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Điểm cộng đề xuất</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={proofPoints}
-                      onChange={(e) => setProofPoints(Number(e.target.value))}
-                      className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 font-bold text-[#EE6425] outline-none"
-                    />
-                  </div>
+                  {selectedProofCriterion.fixedScore === undefined && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Điểm cộng đề xuất</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={proofPoints}
+                        onChange={(e) => setProofPoints(Number(e.target.value))}
+                        className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 font-bold text-[#EE6425] outline-none"
+                      />
+                    </div>
+                  )}
 
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Link hình ảnh hoặc Tải file *</label>
@@ -828,7 +901,7 @@ export default function CongDRLPage() {
                   <div className="md:col-span-2 pt-1">
                     <button
                       type="submit"
-                      disabled={loading || submittingProof || uploadingFile}
+                      disabled={loading || submittingProof || uploadingFile || uploadingItemId !== null}
                       className="w-full bg-[#EE6425] hover:bg-[#d85216] text-white font-bold py-3 rounded-xl transition shadow"
                     >
                       {submittingProof ? "Đang gửi..." : "Tải lên & Gửi minh chứng"}
@@ -852,9 +925,9 @@ export default function CongDRLPage() {
                       <div key={p.id || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-bold text-slate-800 leading-snug">{p.title}</div>
-                          <span className="font-black text-[#EE6425] flex-shrink-0">+{p.points}đ</span>
+                          {p.source !== drlFormProofSource && <span className="font-black text-[#EE6425] flex-shrink-0">+{p.points}đ</span>}
                         </div>
-                        <div className="text-[11px] text-slate-600">{p.category_code}</div>
+                        <div className="text-[11px] text-slate-600">{renderProofCriterion(p.source, p.category_code)}</div>
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
                           <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
                             p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
@@ -894,8 +967,8 @@ export default function CongDRLPage() {
                         {proofs.map((p, idx) => (
                           <tr key={p.id || idx} className="hover:bg-slate-50">
                             <td className="py-3 font-semibold text-slate-800">{p.title}</td>
-                            <td className="py-3 text-slate-600">{p.category_code}</td>
-                            <td className="py-3 font-bold text-[#EE6425]">+{p.points}</td>
+                            <td className="py-3 text-slate-600">{renderProofCriterion(p.source, p.category_code)}</td>
+                            <td className="py-3 font-bold text-[#EE6425]">{p.source === drlFormProofSource ? "—" : `+${p.points}`}</td>
                             <td className="py-3">
                               <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
                                 p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
@@ -975,21 +1048,16 @@ export default function CongDRLPage() {
                     {/* MOBILE: GỌN GÀNG, KHÔNG KHOẢNG TRỐNG THỪA */}
                     <div className="md:hidden divide-y divide-slate-100">
                       {section.items.map((item) => {
-                        const currentScore = itemScores[item.id];
-                        const evidenceScore = proofPointsByItem[item.id] ?? 0;
-
                         return (
-                          <div key={item.id} className="p-2.5 space-y-1.5 text-xs">
+                          <div key={item.id} id={`drl-mobile-${item.id}`} tabIndex={-1} className="p-2.5 space-y-1.5 text-xs focus:bg-teal-50">
                             <div className="flex items-start justify-between gap-2.5">
                               <div className="min-w-0 flex-1">
-                                <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
-                                <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">{item.subtext}</span>
+                                <span className="font-bold block text-slate-800 leading-snug">{criterionCode(item.id)} · {item.title.replace(/^\d+\.\s*/, "")}</span>
+                                <span className="block text-[11px] text-slate-500 mt-0.5 leading-snug">{item.fixedScore === undefined ? item.subtext : isSemesterOpen ? "Điểm cố định" : ""}</span>
                               </div>
                               <div className="flex flex-col items-end flex-shrink-0">
                                 <span className="text-[10px] text-slate-600">Điểm tiêu chí</span>
                                 {renderCriterionScore(item)}
-
-                                {(evidenceScore > 0 || currentScore > 0) && <span className="text-[10px] font-semibold text-teal-700">Minh chứng {evidenceScore} đ · Tổng {currentScore} đ</span>}
                               </div>
                             </div>
 
@@ -1013,8 +1081,8 @@ export default function CongDRLPage() {
                                         type="file"
                                         multiple
                                         accept="image/*,.pdf"
-                                        disabled={uploadingItemId !== null}
-                                        onChange={(e) => handleFileUploadItem(item.id, item.title, item.suggestedProofPoints, e)}
+                                        disabled={loading || submittingProof || uploadingItemId !== null}
+                                        onChange={(e) => handleFileUploadItem(item.id, item.title, e)}
                                         className="hidden"
                                       />
                                     </label>
@@ -1040,18 +1108,14 @@ export default function CongDRLPage() {
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {section.items.map((item) => {
-                            const currentScore = itemScores[item.id];
-                            const evidenceScore = proofPointsByItem[item.id] ?? 0;
-
                             return (
-                              <tr key={item.id} className="hover:bg-slate-50/80">
+                              <tr key={item.id} id={`drl-desktop-${item.id}`} tabIndex={-1} className="hover:bg-slate-50/80 focus:bg-teal-50">
                                 <td className="py-2.5 px-3 text-slate-700">
-                                  <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
-                                  <span className="block text-[11px] italic text-slate-500 mt-0.5 leading-snug">{item.subtext}</span>
+                                  <span className="font-bold block text-slate-800 leading-snug">{criterionCode(item.id)} · {item.title.replace(/^\d+\.\s*/, "")}</span>
+                                  <span className="block text-[11px] italic text-slate-500 mt-0.5 leading-snug">{item.fixedScore === undefined ? item.subtext : isSemesterOpen ? "Điểm cố định" : ""}</span>
                                 </td>
                                 <td className="py-2.5 px-2 text-center">
                                   {renderCriterionScore(item)}
-                                  {(evidenceScore > 0 || currentScore > 0) && <span className="mt-1 block text-[10px] font-semibold text-teal-700">Minh chứng {evidenceScore} đ · Tổng {currentScore} đ</span>}
                                 </td>
                                 <td className="py-2.5 px-3">
                                   {isSemesterOpen ? (
@@ -1072,8 +1136,8 @@ export default function CongDRLPage() {
                                           type="file"
                                           multiple
                                           accept="image/*,.pdf"
-                                          disabled={uploadingItemId !== null}
-                                          onChange={(e) => handleFileUploadItem(item.id, item.title, item.suggestedProofPoints, e)}
+                                          disabled={loading || submittingProof || uploadingItemId !== null}
+                                          onChange={(e) => handleFileUploadItem(item.id, item.title, e)}
                                           className="hidden"
                                         />
                                       </label>
@@ -1159,6 +1223,11 @@ export default function CongDRLPage() {
               <div className="min-w-0 flex-1">
                 <h3 className={`text-sm font-black ${notice.type === "success" ? "text-emerald-800" : "text-red-800"}`}>{notice.title}</h3>
                 <p className="mt-1 whitespace-pre-line text-xs leading-5 text-slate-600">{notice.message}</p>
+                {notice.criterionId && (
+                  <button type="button" onClick={() => notice.criterionId && openFormCriterion(notice.criterionId)} className="mt-2 text-xs font-bold text-[#007A87] hover:underline">
+                    Xem mục {criterionCode(notice.criterionId)} trong phiếu ĐRL
+                  </button>
+                )}
               </div>
               <button type="button" onClick={() => setNotice(null)} aria-label="Đóng thông báo" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700">×</button>
             </div>

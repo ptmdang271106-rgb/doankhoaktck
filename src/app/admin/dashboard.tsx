@@ -18,6 +18,7 @@ import { ProofLinks } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
 import { getEventQr } from "@/lib/event-qr";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
+import { drlFormProofSource } from "@/lib/drl-proof-scores";
 import { DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { uploadMediaFile } from "@/lib/media-storage";
 import { DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT } from "@/lib/intro-content";
@@ -2537,7 +2538,7 @@ export function AdminDashboard() {
                           <div key={pIdx} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                             <div>
                               <span className="font-bold text-slate-800 block">{p.title}</span>
-                              <span className="text-[11px] text-slate-500">{p.category_code} (+{p.points}đ)</span>
+                              <span className="text-[11px] text-slate-500">{p.category_code}{p.source !== drlFormProofSource && ` (+${p.points}đ)`}</span>
                             </div>
                             <div className="flex items-center gap-2">
                               <ProofLinks value={p.image} />

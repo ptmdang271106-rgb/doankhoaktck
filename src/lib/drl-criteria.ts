@@ -10,6 +10,7 @@ export interface DRLCriterionItem {
   title: string;
   subtext: string;
   suggestedProofPoints: number;
+  fixedScore?: number;
   guide?: string;
   inputType?: "number" | "boolean";
   unit?: string;
@@ -132,10 +133,11 @@ export const DRL_SECTIONS_FULL: DRLSection[] = BASE_DRL_SECTIONS_FULL.map((secti
     ...section,
     title: evaluationSection?.title.replace(/\s*\(Điểm tối đa là \d+ điểm\)$/, "") || section.title,
     items: section.items.map((item) => {
+      const fields = section.id === "sec2" ? { ...item, fixedScore: 5 } : item;
       const criterion = evaluationCriteria.get(item.id);
-      if (!criterion) return item;
+      if (!criterion) return fields;
       return {
-        ...item,
+        ...fields,
         title: criterion.content,
         subtext: criterion.guide.replace(/\s*\n\s*/g, " | "),
         guide: criterion.guide,
@@ -146,6 +148,10 @@ export const DRL_SECTIONS_FULL: DRLSection[] = BASE_DRL_SECTIONS_FULL.map((secti
   };
 });
 
+
+export const DRL_FIXED_SCORES = Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) =>
+  section.items.flatMap((item) => item.fixedScore === undefined ? [] : [[item.id, item.fixedScore]])
+));
 
 export function getDrlSectionScore(section: DRLSection, scores: Readonly<Record<string, number>>) {
   const rawSum = section.items.reduce((sum, item) => sum + (Number(scores[item.id]) || 0), 0);
