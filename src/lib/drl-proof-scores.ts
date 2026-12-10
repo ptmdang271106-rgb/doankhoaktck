@@ -1,7 +1,12 @@
 export const drlFormProofSource = "Phiếu đánh giá ĐRL";
+export const scoredProofSource = "Hoạt động ngoài khoa";
+
+export function isDrlFormAttachment(proof: { source: unknown; status?: unknown }) {
+  return proof.source === drlFormProofSource || String(proof.status ?? "").trim() === "Đã nạp theo phiếu";
+}
 
 export function isCriterionProof(source: unknown) {
-  return source === drlFormProofSource || source === "Hoạt động ngoài khoa";
+  return source === drlFormProofSource || source === scoredProofSource;
 }
 
 export function getProofCriterionId(categoryCode: unknown, itemIdsByCode: ReadonlyMap<string, string>) {
@@ -26,15 +31,17 @@ export function readExtraPoints(
 }
 
 export function criterionProofPoints(
-  proofs: { source: unknown; category_code: string; points: unknown; image: unknown }[],
+  proofs: { source: unknown; category_code: string; points: unknown; image: unknown; status?: unknown }[],
   itemIdsByCode: ReadonlyMap<string, string>,
   { includeLegacyAttachmentPoints = false }: { includeLegacyAttachmentPoints?: boolean } = {},
 ) {
   const points: Record<string, number> = {};
   for (const proof of proofs) {
-    if (!includeLegacyAttachmentPoints && proof.source === drlFormProofSource) continue;
+    const attachment = isDrlFormAttachment(proof);
+    const countsTowardScore = attachment ? includeLegacyAttachmentPoints : proof.source === scoredProofSource;
+    if (!countsTowardScore) continue;
     const itemId = getProofCriterionId(proof.category_code, itemIdsByCode);
-    if (!itemId || !isCriterionProof(proof.source) || typeof proof.image !== "string" || !proof.image.trim()) continue;
+    if (!itemId || typeof proof.image !== "string" || !proof.image.trim()) continue;
     const value = Number(proof.points);
     if (Number.isFinite(value) && value > 0) points[itemId] = (points[itemId] ?? 0) + value;
   }

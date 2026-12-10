@@ -1,6 +1,6 @@
 "use client";
 
-import { criterionProofPoints, criterionScore, drlFormProofSource, getProofCriterionId, isCriterionProof, readExtraPoints } from "@/lib/drl-proof-scores";
+import { criterionProofPoints, criterionScore, drlFormProofSource, getProofCriterionId, isCriterionProof, isDrlFormAttachment, readExtraPoints, scoredProofSource } from "@/lib/drl-proof-scores";
 import { semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
@@ -438,7 +438,7 @@ export default function CongDRLPage() {
       if (error) throw new Error(error.message);
       setProofs(prev => [savedRecords?.[0] || record, ...prev]);
       markDraftDirty();
-      setNotice({ type: "success", title: "Tải minh chứng thành công", message: "Tệp đã được đính kèm. Bạn có thể nhập điểm cho tiêu chí đã chọn." });
+      setNotice({ type: "success", title: "Tải minh chứng thành công", message: `Đã đính kèm tệp vào mục ${criterionCode(itemId)}. Bạn có thể nhập điểm trực tiếp trong ô Điểm tiêu chí.` });
     } catch (error) {
       setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     } finally {
@@ -587,7 +587,7 @@ export default function CongDRLPage() {
         semester_id: selectedSemester,
         points: evidencePoints,
         image: await storeProofImages(proofUrl),
-        source: "Hoạt động ngoài khoa",
+        source: scoredProofSource,
         status: "Chờ duyệt",
         created_at: new Date().toISOString(),
       };
@@ -925,7 +925,7 @@ export default function CongDRLPage() {
                       <div key={p.id || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
                         <div className="flex items-start justify-between gap-2">
                           <div className="font-bold text-slate-800 leading-snug">{p.title}</div>
-                          {p.source !== drlFormProofSource && <span className="font-black text-[#EE6425] flex-shrink-0">+{p.points}đ</span>}
+                          {!isDrlFormAttachment(p) && <span className="font-black text-[#EE6425] flex-shrink-0">+{p.points}đ</span>}
                         </div>
                         <div className="text-[11px] text-slate-600">{renderProofCriterion(p.source, p.category_code)}</div>
                         <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
@@ -968,7 +968,7 @@ export default function CongDRLPage() {
                           <tr key={p.id || idx} className="hover:bg-slate-50">
                             <td className="py-3 font-semibold text-slate-800">{p.title}</td>
                             <td className="py-3 text-slate-600">{renderProofCriterion(p.source, p.category_code)}</td>
-                            <td className="py-3 font-bold text-[#EE6425]">{p.source === drlFormProofSource ? "—" : `+${p.points}`}</td>
+                            <td className="py-3 font-bold text-[#EE6425]">{isDrlFormAttachment(p) ? "—" : `+${p.points}`}</td>
                             <td className="py-3">
                               <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
                                 p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
