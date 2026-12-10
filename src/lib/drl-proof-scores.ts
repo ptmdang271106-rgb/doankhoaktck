@@ -21,9 +21,10 @@ export function criterionScore(proofPoints: number, extraPoints: number) {
 export function readExtraPoints(
   savedScores: Record<string, unknown> | undefined,
   proofPoints: Record<string, number>,
+  { restoreSubmittedTotals = false }: { restoreSubmittedTotals?: boolean } = {},
 ): Record<string, number> {
   const savedExtra = savedScores?.extraPoints;
-  const values = savedExtra && typeof savedExtra === "object" ? savedExtra : savedScores;
+  const values = !restoreSubmittedTotals && savedExtra && typeof savedExtra === "object" ? savedExtra : savedScores;
   return Object.fromEntries(Object.entries(values || {}).flatMap(([itemId, value]) => {
     if (typeof value !== "number" || !Number.isFinite(value)) return [];
     return [[itemId, Math.max(0, value - (values === savedExtra ? 0 : proofPoints[itemId] ?? 0))]];

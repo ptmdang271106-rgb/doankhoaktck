@@ -108,6 +108,8 @@ export default function CongDRLPage() {
     ? "BCH Chi đoàn đã duyệt" : savedStatus;
   const [finalScore, setFinalScore] = useState<number | null>(null);
   const [submittedForm, setSubmittedForm] = useState<{ total: number; scores: Record<string, number> } | null>(null);
+  const [editingSubmittedForm, setEditingSubmittedForm] = useState(false);
+  const canEditForm = isSemesterOpen && (!submittedForm || editingSubmittedForm);
 
   const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
 
@@ -217,6 +219,7 @@ export default function CongDRLPage() {
     setScoreInput(null);
     setScoreError(null);
     setSubmittedForm(null);
+    setEditingSubmittedForm(false);
     setProofs([]);
     setItemProofs(draft?.itemProofs || {});
     try {
@@ -244,10 +247,12 @@ export default function CongDRLPage() {
         ? draft.extraPoints ? { extraPoints: draft.extraPoints } : draft.scores
         : drlData?.scores_detail;
       draftDirtyRef.current = Boolean(draft);
-      // Các phiếu cũ chỉ lưu tổng điểm tiêu chí đã gồm điểm tự cộng khi đính kèm tệp.
-      const legacyProofPoints = criterionProofPoints(proofData || [], itemIdsByCode, { includeLegacyAttachmentPoints: true });
+      // Khôi phục tổng đã nộp ngay cả khi điểm minh chứng hiện tại đã thay đổi.
+      const proofPoints = criterionProofPoints(proofData || [], itemIdsByCode, {
+        includeLegacyAttachmentPoints: Boolean(draft && !draft.extraPoints),
+      });
       setExtraPoints(Object.fromEntries(
-        Object.entries(readExtraPoints(previousScores, legacyProofPoints))
+        Object.entries(readExtraPoints(previousScores, proofPoints, { restoreSubmittedTotals: !draft }))
           .filter(([itemId]) => !Object.hasOwn(DRL_FIXED_SCORES, itemId))
       ));
 
@@ -320,7 +325,7 @@ export default function CongDRLPage() {
       savedProofLinks[itemId] = combineProofs(savedProofLinks[itemId], proof.image);
     }
   }
-  const readOnlySubmission = !isSemesterOpen ? submittedForm : null;
+  const readOnlySubmission = canEditForm ? null : submittedForm;
   const itemScores = readOnlySubmission?.scores ?? Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
     section.items.map((item) => [
       item.id,
@@ -350,7 +355,7 @@ export default function CongDRLPage() {
         <input
           type="number"
           inputMode="decimal"
-          disabled={!isSemesterOpen}
+          disabled={!canEditForm}
           min={0}
           step="any"
           placeholder={editing ? undefined : String(evidenceScore)}
@@ -367,7 +372,7 @@ export default function CongDRLPage() {
           }}
           onBlur={(event) => {
             setScoreInput(null);
-            if (!isSemesterOpen || !editing || !scoreInput.changed) return;
+            if (!canEditForm || !editing || !scoreInput.changed) return;
             if (event.currentTarget.validity.badInput || !Number.isFinite(displayedAdditional) || displayedAdditional < 0) {
               setScoreError({ itemId: item.id, message: "Vui lòng nhập điểm hợp lệ." });
               return;
@@ -418,7 +423,7 @@ export default function CongDRLPage() {
     e.currentTarget.value = "";
     if (!files.length) return;
 
-    if (!isSemesterOpen || loading || submittingProof || uploadingItemId) return;
+    if (!canEditForm || loading || submittingProof || uploadingItemId) return;
     setUploadingItemId(itemId);
     try {
       const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
@@ -493,9 +498,7 @@ export default function CongDRLPage() {
 
       setPendingSavedProof(null);
       setNotice({ type: "success", title: "Đã xóa minh chứng", message: "Tệp và dữ liệu minh chứng đã được xóa thành công." });
-      if (currentUser?.mssv) {
-        loadData(currentUser.mssv, selectedSemester);
-      }
+      setEditingSubmittedForm(true);
     } catch (err: any) {
       setNotice({ type: "error", title: "Không xóa được minh chứng", message: err.message || "Vui lòng thử lại." });
     } finally {
@@ -523,7 +526,7 @@ export default function CongDRLPage() {
 
   // Xóa minh chứng ngay tại tiêu chí trong phiếu DRL và đồng bộ với danh sách minh chứng.
   const handleRemoveItemProof = async (itemId: string, url: string) => {
-    if (!isSemesterOpen) return;
+    if (!canEditForm) return;
     const affectedProofs = proofs.filter((proof) =>
       isCriterionProof(proof.source) &&
       getProofCriterionId(proof.category_code, itemIdsByCode) === itemId &&
@@ -600,6 +603,7 @@ export default function CongDRLPage() {
       const { data: savedProof, error } = await supabase.from("proofs").insert([newProof]).select("*").single();
       if (error) throw new Error(error.message);
       setProofs((previous) => [savedProof, ...previous]);
+      setEditingSubmittedForm(true);
       setNotice({
         type: "success",
         title: "Nộp minh chứng thành công",
@@ -617,7 +621,7 @@ export default function CongDRLPage() {
   };
 
   const handleSubmitDRLForm = async () => {
-    if (!isSemesterOpen || loading || submittingProof || uploadingItemId) return;
+    if (!canEditForm || loading || submittingProof || uploadingItemId) return;
     if (Object.values(itemScores).some((score) => !Number.isFinite(score))) {
       setNotice({ type: "error", title: "Điểm tiêu chí chưa hợp lệ", message: "Vui lòng kiểm tra lại điểm minh chứng và điểm nhập thêm." });
       return;
@@ -1042,17 +1046,39 @@ export default function CongDRLPage() {
                 <h2 className="text-sm sm:text-base font-black text-[#004A52] uppercase">
                   PHIẾU ĐÁNH GIÁ ĐIỂM RÈN LUYỆN
                 </h2>
-                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                  Nhập trực tiếp số điểm cho từng mục và đính kèm minh chứng nếu có.
-                </p>
-                <p className="mt-1 text-[10px] font-semibold text-emerald-600">
-                  {draftSavedAt ? "Đã lưu tạm trên trình duyệt — có thể khôi phục khi tải lại trang." : "Dữ liệu sẽ được lưu tạm trên trình duyệt khi bạn nhập."}
-                </p>
+                {canEditForm && (
+                  <>
+                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      Nhập trực tiếp số điểm cho từng mục và đính kèm minh chứng nếu có.
+                    </p>
+                    <p className="mt-1 text-[10px] font-semibold text-emerald-600">
+                      {draftSavedAt ? "Đã lưu tạm trên trình duyệt — có thể khôi phục khi tải lại trang." : "Dữ liệu sẽ được lưu tạm trên trình duyệt khi bạn nhập."}
+                    </p>
+                  </>
+                )}
               </div>
               <div className="flex-shrink-0">
                 <DRLStatusBadge status={drlDisplayStatus} size="sm" />
               </div>
             </div>
+
+            {submittedForm && isSemesterOpen && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                <span className="font-semibold">
+                  {editingSubmittedForm
+                    ? `Bạn đang chỉnh sửa. Phiếu đã nộp có ${submittedForm.total} điểm tự chấm.`
+                    : "Bạn đang xem phiếu đã nộp."}
+                </span>
+                <button
+                  type="button"
+                  disabled={loading || submittingProof || uploadingItemId !== null}
+                  onClick={() => setEditingSubmittedForm(!editingSubmittedForm)}
+                  className="rounded-lg bg-white px-3 py-2 font-bold text-[#004A52] shadow-sm hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {editingSubmittedForm ? "Xem phiếu đã nộp" : draftSavedAt ? "Tiếp tục chỉnh sửa" : "Chỉnh sửa phiếu"}
+                </button>
+              </div>
+            )}
 
             {drlStatus === "Đã duyệt" && (
               <div className="p-2.5 sm:p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
@@ -1091,9 +1117,9 @@ export default function CongDRLPage() {
                               </div>
                             </div>
 
-                            {(isSemesterOpen || itemProofs[item.id] || savedProofLinks[item.id]) && (
+                            {(canEditForm || itemProofs[item.id] || savedProofLinks[item.id]) && (
                               <div className="space-y-1">
-                                {isSemesterOpen && (
+                                {canEditForm && (
                                   <div className="flex items-center gap-1.5">
                                     <input
                                       type="text"
@@ -1118,7 +1144,7 @@ export default function CongDRLPage() {
                                     </label>
                                   </div>
                                 )}
-                                <ProofLinks value={combineProofs(itemProofs[item.id], savedProofLinks[item.id])} onRemove={isSemesterOpen ? (url) => handleRemoveItemProof(item.id, url) : undefined} />
+                                <ProofLinks value={combineProofs(itemProofs[item.id], savedProofLinks[item.id])} onRemove={canEditForm ? (url) => handleRemoveItemProof(item.id, url) : undefined} />
                               </div>
                             )}
                           </div>
@@ -1148,7 +1174,7 @@ export default function CongDRLPage() {
                                   {renderCriterionScore(item)}
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  {isSemesterOpen ? (
+                                  {canEditForm ? (
                                     <div className="flex items-center gap-1.5">
                                       <input
                                         type="text"
@@ -1173,7 +1199,7 @@ export default function CongDRLPage() {
                                       </label>
                                     </div>
                                   ) : null}
-                                  <ProofLinks value={combineProofs(itemProofs[item.id], savedProofLinks[item.id])} onRemove={isSemesterOpen ? (url) => handleRemoveItemProof(item.id, url) : undefined} />
+                                  <ProofLinks value={combineProofs(itemProofs[item.id], savedProofLinks[item.id])} onRemove={canEditForm ? (url) => handleRemoveItemProof(item.id, url) : undefined} />
                                 </td>
                               </tr>
                             );
@@ -1188,11 +1214,13 @@ export default function CongDRLPage() {
 
             <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-3 bg-orange-50/50 p-3.5 rounded-2xl text-center sm:text-left">
               <div>
-                <span className="text-xs text-slate-500 block">TỔNG ĐIỂM TỰ CHẤM:</span>
+                <span className="text-xs text-slate-500 block">
+                  {readOnlySubmission ? "TỔNG ĐIỂM TỰ CHẤM ĐÃ NỘP" : submittedForm ? "TỔNG ĐIỂM BẢN ĐANG CHỈNH SỬA" : "TỔNG ĐIỂM TỰ CHẤM"}
+                </span>
                 <span className="text-2xl font-black text-[#EE6425]">{grandTotalScore} / 100 điểm</span>
               </div>
 
-              {isSemesterOpen ? (
+              {canEditForm ? (
                 <button
                   disabled={loading || submittingProof || uploadingItemId !== null}
                   onClick={handleSubmitDRLForm}
@@ -1200,7 +1228,7 @@ export default function CongDRLPage() {
                 >
                   NỘP PHIẾU ĐIỂM RÈN LUYỆN VỀ BCH CHI ĐOÀN
                 </button>
-              ) : (
+              ) : !isSemesterOpen && (
                 <span className="text-xs font-bold text-slate-500">{closedPortalMessage}</span>
               )}
             </div>
