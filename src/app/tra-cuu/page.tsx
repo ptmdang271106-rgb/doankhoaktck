@@ -107,7 +107,7 @@ export default function CongDRLPage() {
   const drlDisplayStatus = savedStatus === "Đã nộp" && selectedPortal?.branchLocked
     ? "BCH Chi đoàn đã duyệt" : savedStatus;
   const [finalScore, setFinalScore] = useState<number | null>(null);
-  const [submittedScores, setSubmittedScores] = useState<Record<string, number> | null>(null);
+  const [submittedForm, setSubmittedForm] = useState<{ total: number; scores: Record<string, number> } | null>(null);
 
   const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
 
@@ -216,7 +216,7 @@ export default function CongDRLPage() {
     setExtraPoints({});
     setScoreInput(null);
     setScoreError(null);
-    setSubmittedScores(null);
+    setSubmittedForm(null);
     setProofs([]);
     setItemProofs(draft?.itemProofs || {});
     try {
@@ -252,8 +252,14 @@ export default function CongDRLPage() {
       ));
 
       if (drlData) {
-        setSubmittedScores(drlData.scores_detail || {});
         const status = getDRLStatus(drlData);
+        if (status !== "Chưa nộp") {
+          const scores = drlData.scores_detail || {};
+          setSubmittedForm({
+            total: drlData.self_score == null ? getDrlTotalScore(scores) : Number(drlData.self_score),
+            scores,
+          });
+        }
         setDrlStatus(status);
         setSavedStatus(getDRLWorkflowStatus(drlData));
         setFinalScore(status === "Đã duyệt" ? drlData.final_score : null);
@@ -314,21 +320,19 @@ export default function CongDRLPage() {
       savedProofLinks[itemId] = combineProofs(savedProofLinks[itemId], proof.image);
     }
   }
-  const itemScores: Record<string, number> = Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
-    section.items.map((item) => {
-      if (item.fixedScore !== undefined) {
-        const score = !isSemesterOpen && submittedScores ? Number(submittedScores[item.id]) || 0 : item.fixedScore;
-        return [item.id, score];
-      }
-      return [item.id, criterionScore(proofPointsByItem[item.id] ?? 0, extraPoints[item.id] ?? 0)];
-    })
+  const readOnlySubmission = !isSemesterOpen ? submittedForm : null;
+  const itemScores = readOnlySubmission?.scores ?? Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
+    section.items.map((item) => [
+      item.id,
+      item.fixedScore ?? criterionScore(proofPointsByItem[item.id] ?? 0, extraPoints[item.id] ?? 0),
+    ])
   ));
 
   const renderCriterionScore = (item: DRLCriterionItem) => {
-    if (item.fixedScore !== undefined) {
+    if (readOnlySubmission || item.fixedScore !== undefined) {
       return (
         <span className="inline-flex h-8 w-14 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 font-bold text-slate-700">
-          {itemScores[item.id]}
+          {itemScores[item.id] ?? 0}
         </span>
       );
     }
@@ -446,7 +450,8 @@ export default function CongDRLPage() {
     }
   };
 
-  const grandTotalScore = getDrlTotalScore(itemScores);
+  const grandTotalScore = readOnlySubmission?.total ?? getDrlTotalScore(itemScores);
+  const resultScore = loading ? null : finalScore ?? submittedForm?.total ?? null;
 
   const handleDeleteProof = (proof: any) => setPendingSavedProof(proof);
 
@@ -620,11 +625,11 @@ export default function CongDRLPage() {
 
     try {
       const proofItemIds = new Set([...Object.keys(itemProofs), ...Object.keys(savedProofLinks)]);
+      const mssv = currentUser.mssv;
+      const semesterId = selectedSemester;
       const submission = {
-        mssv: currentUser.mssv,
         student_name: currentUser.fullName,
         student_class: currentUser.studentClass,
-        semester_id: selectedSemester,
         self_score: grandTotalScore,
         scores_detail: { ...itemScores, extraPoints },
         proofs_detail: Object.fromEntries(await Promise.all(Array.from(proofItemIds,
@@ -634,17 +639,42 @@ export default function CongDRLPage() {
         submitted_at: new Date().toISOString(),
       };
 
-      const { error } = await supabase
+      // UPSERT runs the insert trigger even when the semester already has a phiếu.
+      // Update existing forms without sending any of the protected grading fields.
+      const updateSubmission = () => supabase
         .from("drl_submissions")
-        .upsert([submission], { onConflict: "mssv,semester_id" });
+        .update(submission)
+        .eq("mssv", mssv)
+        .eq("semester_id", semesterId)
+        .select("mssv")
+        .maybeSingle();
 
-      if (error) {
-        setNotice({ type: "error", title: "Không lưu được phiếu ĐRL", message: error.message });
-        console.error(error);
+      const existing = await updateSubmission();
+      let errorMessage = existing.error?.message;
+      if (!existing.error && !existing.data) {
+        const { error } = await supabase.from("drl_submissions").insert({
+          ...submission,
+          mssv,
+          semester_id: semesterId,
+          final_score: null,
+          branch_score: null,
+          branch_scores_detail: null,
+          submission_revision: 0,
+        });
+        errorMessage = error?.message;
+        if (error?.code === "23505") {
+          const retry = await updateSubmission();
+          errorMessage = retry.error?.message ?? (retry.data ? undefined : error.message);
+        }
+      }
+
+      if (errorMessage) {
+        setNotice({ type: "error", title: "Không lưu được phiếu ĐRL", message: errorMessage });
       } else {
         setDrlStatus("Đã nộp");
         setSavedStatus("Đã nộp");
         setFinalScore(null);
+        setSubmittedForm({ total: submission.self_score, scores: itemScores });
         try {
           window.localStorage.removeItem(getDraftKey(currentUser.mssv, selectedSemester));
         } catch {
@@ -1185,12 +1215,19 @@ export default function CongDRLPage() {
             </h2>
 
             <div className="py-6">
+              {resultScore !== null && (
+                <span className="mb-2 block text-xs font-bold text-slate-600">
+                  {finalScore !== null ? "Điểm rèn luyện chính thức" : "Điểm tự chấm đã nộp"}
+                </span>
+              )}
               <span className="text-5xl font-black text-[#EE6425]">
-                {finalScore !== null ? finalScore : grandTotalScore}
+                {resultScore ?? "—"}
               </span>
-              <span className="block text-xs font-bold text-slate-500 mt-2">
-                Xếp loại: { (finalScore ?? grandTotalScore) >= 90 ? "Xuất sắc" : (finalScore ?? grandTotalScore) >= 80 ? "Tốt" : (finalScore ?? grandTotalScore) >= 65 ? "Khá" : (finalScore ?? grandTotalScore) >= 50 ? "Trung bình" : "Yếu" }
-              </span>
+              {resultScore !== null && (
+                <span className="block text-xs font-bold text-slate-500 mt-2">
+                  Xếp loại: {resultScore >= 90 ? "Xuất sắc" : resultScore >= 80 ? "Tốt" : resultScore >= 65 ? "Khá" : resultScore >= 50 ? "Trung bình" : "Yếu"}
+                </span>
+              )}
             </div>
 
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 max-w-md mx-auto text-xs space-y-3">

@@ -2,7 +2,7 @@ import { deleteCloudinaryProof } from "@/app/image-upload";
 import { deleteMediaFile, uploadMediaFile } from "@/lib/media-storage";
 
 export async function uploadProofToGoogleDrive(file: File, folder?: string): Promise<string> {
-  return uploadMediaFile(file, "minhchung", folder);
+  return uploadMediaFile(file, "minhchung", folder, true);
 }
 
 export async function deleteProofFromStorage(url: unknown): Promise<boolean> {
