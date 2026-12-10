@@ -460,7 +460,7 @@ export const EVALUATION_DATA: EvaluationSection[] = [
         id: '5.1',
         content: '1. Tham gia tích cực vào phong trào của Lớp, Đoàn, Hội sinh viên và các công tác đoàn thể xã hội khác',
         maxPoints: 10,
-        guide: 'Cộng 1đ/hoạt động. Được 3đ (điểm tối đa). Có xác nhận của Đoàn, Hội cấp trên hoặc xác nhận của CVHT.',
+        guide: 'Cộng 1đ/hoạt động. Có xác nhận của Đoàn, Hội cấp trên hoặc xác nhận của CVHT.',
         type: 'number',
         unit: 'điểm'
       },

@@ -9,7 +9,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
-import { criterionCode, DRL_SECTIONS_FULL, type DRLCriterionItem } from "@/lib/drl-criteria";
+import { criterionCode, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, type DRLCriterionItem } from "@/lib/drl-criteria";
 import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
 
@@ -47,7 +47,7 @@ const PROOF_CATEGORY_SECTIONS = DRL_SECTIONS.map((section) => ({
     id: item.id,
     label: `${criterionCode(item.id)}. ${item.title.replace(/^\d+\.\s*/, "")}`,
     subtext: item.subtext,
-    max: item.max,
+    suggestedPoints: item.suggestedProofPoints,
   })),
 }));
 
@@ -70,7 +70,7 @@ export default function CongDRLPage() {
 
   const [proofTitle, setProofTitle] = useState("");
   const [proofCategory, setProofCategory] = useState(PROOF_CATEGORY_SECTIONS[0].items[0].label);
-  const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].max);
+  const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].suggestedPoints);
   const [proofUrl, setProofUrl] = useState("");
   const [submittingProof, setSubmittingProof] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -269,21 +269,17 @@ export default function CongDRLPage() {
     }
   }
   const itemScores: Record<string, number> = Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
-    section.items.map((item) => [item.id, criterionScore(proofPointsByItem[item.id] ?? 0, extraPoints[item.id] ?? 0, item.max)])
+    section.items.map((item) => [item.id, criterionScore(proofPointsByItem[item.id] ?? 0, extraPoints[item.id] ?? 0)])
   ));
 
   const renderCriterionScore = (item: DRLCriterionItem) => {
-    const evidenceScore = Math.min(item.max, proofPointsByItem[item.id] ?? 0);
+    const evidenceScore = proofPointsByItem[item.id] ?? 0;
     const additionalScore = extraPoints[item.id] ?? 0;
     const totalScore = itemScores[item.id];
-    const maxAdditional = Math.max(0, item.max - evidenceScore);
     const editing = scoreInput?.itemId === item.id;
     const displayedAdditional = editing ? Number(scoreInput.value) : 0;
-    const limitMessage = maxAdditional === 0
-      ? `Tiêu chí đã đủ ${item.max} điểm.`
-      : `Chỉ có thể nhập thêm tối đa ${maxAdditional} điểm.`;
-    const error = editing && (displayedAdditional < 0 || displayedAdditional > maxAdditional)
-      ? limitMessage
+    const error = editing && displayedAdditional < 0
+      ? "Vui lòng nhập số điểm từ 0 trở lên."
       : scoreError?.itemId === item.id ? scoreError.message : "";
 
     return (
@@ -293,7 +289,6 @@ export default function CongDRLPage() {
           inputMode="decimal"
           disabled={!isSemesterOpen}
           min={0}
-          max={editing ? maxAdditional : item.max}
           step="any"
           placeholder={editing ? undefined : String(evidenceScore)}
           value={editing ? scoreInput.value : additionalScore > 0 ? totalScore : ""}
@@ -310,12 +305,8 @@ export default function CongDRLPage() {
           onBlur={(event) => {
             setScoreInput(null);
             if (!isSemesterOpen || !editing || !scoreInput.changed) return;
-            if (event.currentTarget.validity.badInput || !Number.isFinite(displayedAdditional)) {
+            if (event.currentTarget.validity.badInput || !Number.isFinite(displayedAdditional) || displayedAdditional < 0) {
               setScoreError({ itemId: item.id, message: "Vui lòng nhập điểm hợp lệ." });
-              return;
-            }
-            if (displayedAdditional < 0 || displayedAdditional > maxAdditional) {
-              setScoreError({ itemId: item.id, message: limitMessage });
               return;
             }
             markDraftDirty();
@@ -354,7 +345,7 @@ export default function CongDRLPage() {
     }
   };
 
-  const handleFileUploadItem = async (itemId: string, itemTitle: string, itemMax: number, e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUploadItem = async (itemId: string, itemTitle: string, suggestedProofPoints: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.currentTarget.files || []);
     e.currentTarget.value = "";
     if (!files.length) return;
@@ -370,7 +361,7 @@ export default function CongDRLPage() {
         title: itemTitle,
         category_code: criterionCode(itemId),
         semester_id: selectedSemester,
-        points: itemMax,
+        points: suggestedProofPoints,
         image: uploadedUrl,
         source: "Phiếu đánh giá ĐRL",
         status: "Đã nạp theo phiếu",
@@ -391,12 +382,7 @@ export default function CongDRLPage() {
     }
   };
 
-  const getSectionScore = (section: any) => {
-    const rawSum = section.items.reduce((sum: number, it: any) => sum + (itemScores[it.id] ?? 0), 0);
-    return Math.min(rawSum, section.maxPoints);
-  };
-
-  const grandTotalScore = DRL_SECTIONS.reduce((total, sec) => total + getSectionScore(sec), 0);
+  const grandTotalScore = getDrlTotalScore(itemScores);
 
   const handleDeleteProof = (proof: any) => setPendingSavedProof(proof);
 
@@ -523,6 +509,10 @@ export default function CongDRLPage() {
       setNotice({ type: "error", title: "Liên kết chưa hợp lệ", message: "Vui lòng nhập một liên kết http hoặc https trên mỗi dòng." });
       return;
     }
+    if (!Number.isFinite(proofPoints) || proofPoints < 0) {
+      setNotice({ type: "error", title: "Điểm minh chứng chưa hợp lệ", message: "Vui lòng nhập số điểm từ 0 trở lên." });
+      return;
+    }
     setSubmittingProof(true);
     try {
       const newProof = {
@@ -531,7 +521,7 @@ export default function CongDRLPage() {
         title: proofTitle,
         category_code: criterionCode(selectedProofCriterion.id),
         semester_id: selectedSemester,
-        points: criterionScore(0, proofPoints, selectedProofCriterion.max),
+        points: proofPoints,
         image: await storeProofImages(proofUrl),
         source: "Hoạt động ngoài khoa",
         status: "Chờ duyệt",
@@ -552,6 +542,10 @@ export default function CongDRLPage() {
 
   const handleSubmitDRLForm = async () => {
     if (!isSemesterOpen || loading || submittingProof || uploadingItemId) return;
+    if (Object.values(itemScores).some((score) => !Number.isFinite(score))) {
+      setNotice({ type: "error", title: "Điểm tiêu chí chưa hợp lệ", message: "Vui lòng kiểm tra lại điểm minh chứng và điểm nhập thêm." });
+      return;
+    }
 
     try {
       const proofItemIds = new Set([...Object.keys(itemProofs), ...Object.keys(savedProofLinks)]);
@@ -772,7 +766,7 @@ export default function CongDRLPage() {
                         const selected = PROOF_CATEGORY_SECTIONS
                           .flatMap((section) => section.items)
                           .find((item) => item.label === e.target.value);
-                        if (selected) setProofPoints(selected.max);
+                        if (selected) setProofPoints(selected.suggestedPoints);
                       }}
                       className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 outline-none focus:border-[#EE6425] bg-white text-slate-700"
                     >
@@ -789,7 +783,7 @@ export default function CongDRLPage() {
                     <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-[11px] leading-5 text-amber-900">
                       <div className="font-black uppercase tracking-wide text-[#EE6425]">Hướng dẫn chấm điểm</div>
                       <p className="mt-0.5">{selectedProofCriterion.subtext}</p>
-                      <p className="mt-1 font-bold">Điểm tối đa của tiêu chí: {selectedProofCriterion.max} điểm</p>
+
                     </div>
                   </div>
 
@@ -798,7 +792,7 @@ export default function CongDRLPage() {
                     <input
                       type="number"
                       min="0"
-                      max={selectedProofCriterion.max}
+                      step="any"
                       value={proofPoints}
                       onChange={(e) => setProofPoints(Number(e.target.value))}
                       className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 font-bold text-[#EE6425] outline-none"
@@ -968,7 +962,7 @@ export default function CongDRLPage() {
 
             <div className="space-y-3 sm:space-y-4">
               {DRL_SECTIONS.map((section) => {
-                const sectionScore = getSectionScore(section);
+                const sectionScore = getDrlSectionScore(section, itemScores);
                 return (
                   <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                     <div className="bg-slate-100 px-3 py-2.5 flex items-center justify-between gap-2 text-xs font-black text-[#004A52]">
@@ -982,7 +976,7 @@ export default function CongDRLPage() {
                     <div className="md:hidden divide-y divide-slate-100">
                       {section.items.map((item) => {
                         const currentScore = itemScores[item.id];
-                        const evidenceScore = Math.min(item.max, proofPointsByItem[item.id] ?? 0);
+                        const evidenceScore = proofPointsByItem[item.id] ?? 0;
 
                         return (
                           <div key={item.id} className="p-2.5 space-y-1.5 text-xs">
@@ -994,7 +988,7 @@ export default function CongDRLPage() {
                               <div className="flex flex-col items-end flex-shrink-0">
                                 <span className="text-[10px] text-slate-600">Điểm tiêu chí</span>
                                 {renderCriterionScore(item)}
-                                <span className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">{item.maxLabel}</span>
+
                                 {(evidenceScore > 0 || currentScore > 0) && <span className="text-[10px] font-semibold text-teal-700">Minh chứng {evidenceScore} đ · Tổng {currentScore} đ</span>}
                               </div>
                             </div>
@@ -1020,7 +1014,7 @@ export default function CongDRLPage() {
                                         multiple
                                         accept="image/*,.pdf"
                                         disabled={uploadingItemId !== null}
-                                        onChange={(e) => handleFileUploadItem(item.id, item.title, item.max, e)}
+                                        onChange={(e) => handleFileUploadItem(item.id, item.title, item.suggestedProofPoints, e)}
                                         className="hidden"
                                       />
                                     </label>
@@ -1047,7 +1041,7 @@ export default function CongDRLPage() {
                         <tbody className="divide-y divide-slate-100">
                           {section.items.map((item) => {
                             const currentScore = itemScores[item.id];
-                            const evidenceScore = Math.min(item.max, proofPointsByItem[item.id] ?? 0);
+                            const evidenceScore = proofPointsByItem[item.id] ?? 0;
 
                             return (
                               <tr key={item.id} className="hover:bg-slate-50/80">
@@ -1079,7 +1073,7 @@ export default function CongDRLPage() {
                                           multiple
                                           accept="image/*,.pdf"
                                           disabled={uploadingItemId !== null}
-                                          onChange={(e) => handleFileUploadItem(item.id, item.title, item.max, e)}
+                                          onChange={(e) => handleFileUploadItem(item.id, item.title, item.suggestedProofPoints, e)}
                                           className="hidden"
                                         />
                                       </label>

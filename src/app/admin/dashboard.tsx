@@ -18,7 +18,7 @@ import { ProofLinks } from "@/components/ProofLinks";
 import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
 import { getEventQr } from "@/lib/event-qr";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
-import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
+import { DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { uploadMediaFile } from "@/lib/media-storage";
 import { DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT } from "@/lib/intro-content";
 
@@ -772,12 +772,7 @@ export function AdminDashboard() {
     if (request === reviewRequest.current) handleSelectStudentForReview(selectedStudent);
   };
 
-  const getOfficerSectionScore = (section: any) => {
-    const rawSum = section.items.reduce((sum: number, it: any) => sum + (Number(officerScores[it.id]) || 0), 0);
-    return Math.min(rawSum, section.maxPoints);
-  };
-
-  const grandOfficerTotalScore = DRL_SECTIONS_FULL.reduce((total, sec) => total + getOfficerSectionScore(sec), 0);
+  const grandOfficerTotalScore = getDrlTotalScore(officerScores);
 
 
   const handleProcessPasteData = async () => {
@@ -2575,7 +2570,7 @@ export function AdminDashboard() {
 
                     <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
                       {DRL_SECTIONS_FULL.map((section) => {
-                        const secScore = getOfficerSectionScore(section);
+                        const secScore = getDrlSectionScore(section, officerScores);
                         return (
                           <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                             <div className="bg-slate-100 p-3 sm:p-3.5 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs font-black text-[#004A52]">

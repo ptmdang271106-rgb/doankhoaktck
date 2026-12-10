@@ -2,7 +2,7 @@
 
 import { currentStaff, staffDatabase } from "@/lib/staff-session";
 import { branchRanks, isSpecialStaffGroup, manageableBranchRanks, semesterBoundary, type BranchRank, type BranchSubmittedScore } from "@/lib/branch-workflow";
-import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
+import { DRL_SECTIONS_FULL, getDrlTotalScore } from "@/lib/drl-criteria";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { canApproveFacultyDrl, canRevokeFacultyBoard, OFFICER_SENTINELS } from "@/lib/officer-roles";
 
@@ -214,15 +214,13 @@ export async function changeBranchReview(input: {
     }
     details._submission_revision = input.submissionRevision;
     for (const section of DRL_SECTIONS_FULL) {
-      let sectionScore = 0;
       for (const item of section.items) {
         const value = input.scores?.[item.id] ?? 0;
-        if (!Number.isFinite(value) || value < 0 || value > item.max) return { error: "Điểm tiêu chí không hợp lệ." };
+        if (!Number.isFinite(value) || value < 0) return { error: "Điểm tiêu chí không hợp lệ." };
         details[item.id] = value;
-        sectionScore += value;
       }
-      score += Math.min(section.maxPoints, sectionScore);
     }
+    score = getDrlTotalScore(details);
   }
   const { error } = await staffDatabase().rpc("drl_branch_transition", {
     p_semester: input.semester, p_class: facultyApproval ? input.branch : user.role === "branch_admin" ? user.studentClass : "",

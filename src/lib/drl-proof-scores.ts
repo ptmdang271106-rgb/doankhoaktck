@@ -2,8 +2,8 @@ export function isCriterionProof(source: unknown) {
   return source === "Phiếu đánh giá ĐRL" || source === "Hoạt động ngoài khoa";
 }
 
-export function criterionScore(proofPoints: number, extraPoints: number, max: number) {
-  return Math.min(max, Math.max(0, proofPoints) + Math.max(0, extraPoints));
+export function criterionScore(proofPoints: number, extraPoints: number) {
+  return Math.max(0, proofPoints) + Math.max(0, extraPoints);
 }
 
 export function readExtraPoints(

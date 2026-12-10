@@ -12,7 +12,7 @@ import { supabase } from "@/lib/supabase";
 import { ProofLinks } from "@/components/ProofLinks";
 import { searchStudents } from "@/lib/student-search";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
-import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
+import { DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { getEventQr } from "@/lib/event-qr";
 
 function formatAttendanceDateTime(value: unknown) {
@@ -481,7 +481,7 @@ export default function ChiDoanDashboard() {
         setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : Object.fromEntries(
           DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [
             item.id,
-            Math.min(item.max, Math.max(0, Number(detail?.[item.id]) || 0)),
+            Math.max(0, Number(detail?.[item.id]) || 0),
           ]))
         ));
       } else {
@@ -508,12 +508,7 @@ export default function ChiDoanDashboard() {
     }
   };
 
-  const getOfficerSectionScore = (section: any) => {
-    const rawSum = section.items.reduce((sum: number, it: any) => sum + (Number(officerScores[it.id]) || 0), 0);
-    return Math.min(rawSum, section.maxPoints);
-  };
-
-  const grandOfficerTotalScore = DRL_SECTIONS_FULL.reduce((total, sec) => total + getOfficerSectionScore(sec), 0);
+  const grandOfficerTotalScore = getDrlTotalScore(officerScores);
 
   const handleSaveBranchScore = async () => {
     const request = reviewRequest.current;
@@ -922,7 +917,7 @@ export default function ChiDoanDashboard() {
 
                   <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
-                      const secScore = getOfficerSectionScore(section);
+                      const secScore = getDrlSectionScore(section, officerScores);
                       return (
                         <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                           <div className="bg-slate-100 p-3 sm:p-3.5 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs font-black text-[#004A52]">
@@ -964,10 +959,10 @@ export default function ChiDoanDashboard() {
                                             type="number"
                                             disabled={Boolean(gradeUnavailable) || savingReview}
                                             min="0"
-                                            max={item.max}
+                                            step="any"
                                             value={classVal}
                                             onChange={(e) => {
-                                              const val = Math.min(item.max, Math.max(0, Number(e.target.value) || 0));
+                                              const val = Math.max(0, Number(e.target.value) || 0);
                                               setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
                                             }}
                                             className="w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
