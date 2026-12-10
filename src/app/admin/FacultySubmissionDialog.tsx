@@ -107,24 +107,27 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {section.items.map((item) => (
-                        <tr key={item.id} className="align-top">
-                          <td className="p-2">
-                            <div className="font-semibold text-slate-800">{criterionCode(item.id)} · {item.title}</div>
-                            {item.subtext && <div className="mt-1 text-[11px] text-slate-500">{item.subtext}</div>}
-                          </td>
-                          <td className="p-2 text-center tabular-nums">
-                            {detail.score.submitted === false ? 0 : detail.submission ? detail.submission.scores_detail?.[item.id] ?? 0 : "—"}
-                          </td>
-                          <td className="p-2 text-center font-bold tabular-nums">{detail.score.details?.[item.id] ?? 0}</td>
-                          <td className="p-2">
-                            <EvidenceLinks
-                              evidence={proofsByCode.get(criterionCode(item.id)) ?? []}
-                              attached={detail.submission?.proofs_detail?.[item.id]}
-                            />
-                          </td>
-                        </tr>
-                      ))}
+                      {section.items.map((item) => {
+                        const selfScore = detail.score.submitted === false ? 0
+                          : detail.submission ? detail.submission.scores_detail?.[item.id] ?? 0 : "?";
+                        const branchScore = detail.score.details?.[item.id] ?? 0;
+                        return (
+                          <tr key={item.id} className={`align-top ${Number(selfScore) > 0 || Number(branchScore) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
+                            <td className="p-2">
+                              <div className="font-semibold text-slate-800">{criterionCode(item.id)} ? {item.title}</div>
+                              {item.subtext && <div className="mt-1 text-[11px] text-slate-500">{item.subtext}</div>}
+                            </td>
+                            <td className="p-2 text-center tabular-nums">{selfScore}</td>
+                            <td className="p-2 text-center font-bold tabular-nums">{branchScore}</td>
+                            <td className="p-2">
+                              <EvidenceLinks
+                                evidence={proofsByCode.get(criterionCode(item.id)) ?? []}
+                                attached={detail.submission?.proofs_detail?.[item.id]}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

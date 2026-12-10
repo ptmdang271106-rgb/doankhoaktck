@@ -155,7 +155,7 @@ export function FacultyReviews({ semester, onApproved }: {
               <table className="w-full text-left">
                 <thead className="bg-slate-50 text-slate-700"><tr><th className="p-2">MSSV</th><th className="p-2">Họ tên</th><th className="p-2">Phiếu ĐRL</th><th className="p-2">Tự chấm</th><th className="p-2">Chi đoàn chấm</th><th className="p-2">BTV duyệt</th><th className="p-2">Chi tiết</th></tr></thead>
                 <tbody>{scores.map((score) => (
-                  <tr key={score.mssv} className="border-t border-slate-100">
+                  <tr key={score.mssv} className={`border-t border-slate-100 ${score.selfScore > 0 || score.score > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
                     <td className="p-2">{score.mssv}</td>
                     <td className="p-2">{score.name}</td>
                     <td className="p-2">{score.submitted === false ? "Chưa nộp" : "Đã nộp"}</td>

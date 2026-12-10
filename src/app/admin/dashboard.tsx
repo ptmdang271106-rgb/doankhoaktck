@@ -2596,7 +2596,7 @@ export function AdminDashboard() {
                                     const classVal = officerScores[item.id];
 
                                     return (
-                                      <tr key={item.id} className="hover:bg-slate-50">
+                                      <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
                                         <td className="py-3 px-3 text-slate-700">
                                           <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                           <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.subtext}</span>
