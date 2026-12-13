@@ -137,7 +137,7 @@ export default function StaffWorkspace<T extends string>({
   const brand = (
     <div className="staff-brand">
       <span className="staff-brand-mark"><Image src={siteImages.icon} alt="" width={32} height={32} /></span>
-      <div><strong>Đoàn Khoa Cơ khí</strong><span>ĐH Kỹ thuật - Công nghệ Cần Thơ</span></div>
+      <div><strong>Đoàn Khoa Kỹ thuật Cơ khí</strong><span>ĐH Kỹ thuật - Công nghệ Cần Thơ</span></div>
     </div>
   );
 

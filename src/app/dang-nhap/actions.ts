@@ -28,7 +28,7 @@ function authenticateAdmin(username: string, password: string) {
     mssv: adminUsername.toUpperCase(),
     username: adminUsername,
     fullName: "Ban Chấp hành Đoàn Khoa (Admin Tối Cao)",
-    studentClass: "Đoàn Khoa Cơ Khí",
+    studentClass: "Đoàn Khoa Kỹ thuật Cơ khí",
     role: "super_admin",
   };
 }
@@ -52,7 +52,7 @@ export async function loginWithPassword(username: string, password: string, role
             mssv: adminUsername.toUpperCase(),
             username: adminUsername,
             fullName: "Ban Chấp hành Đoàn Khoa (Admin Tối Cao)",
-            studentClass: "Đoàn Khoa Cơ Khí",
+            studentClass: "Đoàn Khoa Kỹ thuật Cơ khí",
             role: "super_admin",
           };
         }

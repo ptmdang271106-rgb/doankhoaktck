@@ -27,7 +27,7 @@ export default function ChiTietTinTucPage() {
       const found = data ?? JSON.parse(localStorage.getItem("ctut_custom_posts") || "[]")
         .find((p: { id: string | number }) => String(p.id) === id);
       setPost({
-        title: found?.title ?? "Thông tin chi tiết bài viết - Đoàn Khoa Cơ khí CTUT",
+        title: found?.title ?? "Thông tin chi tiết bài viết - Đoàn Khoa Kỹ thuật Cơ khí CTUT",
         category: found?.category ?? "Tin tức",
         coverImage: found?.cover_image ?? found?.coverImage,
         date: found?.date ?? "25/08/2026",
