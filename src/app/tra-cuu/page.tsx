@@ -12,6 +12,8 @@ import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components
 import { criterionCode, DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, type DRLCriterionItem } from "@/lib/drl-criteria";
 import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
+import { useDrlDraftSync } from "./useDrlDraftSync";
+import { notifyDrlSubmission } from "./draft-actions";
 
 async function uploadProofFiles(files: File[], folder: string, onError?: (message: string) => void) {
   const urls: string[] = [];
@@ -29,6 +31,17 @@ async function uploadProofFiles(files: File[], folder: string, onError?: (messag
 
 function combineProofs(...values: string[]) {
   return proofUrls(values.filter(Boolean).join("\n")).join("\n");
+}
+
+function getCriterionProofLinks(proofs: { category_code: string; source: unknown; image?: string }[]) {
+  const links: Record<string, string> = {};
+  for (const proof of proofs) {
+    const itemId = getProofCriterionId(proof.category_code, itemIdsByCode);
+    if (itemId && isCriterionProof(proof.source) && proof.image) {
+      links[itemId] = combineProofs(links[itemId], proof.image);
+    }
+  }
+  return links;
 }
 
 async function storeProofImages(value: string) {
@@ -80,6 +93,8 @@ export default function CongDRLPage() {
   const [proofPoints, setProofPoints] = useState<number>(PROOF_CATEGORY_SECTIONS[0].items[0].suggestedPoints);
   const [proofUrl, setProofUrl] = useState("");
   const [submittingProof, setSubmittingProof] = useState(false);
+  const [submittingForm, setSubmittingForm] = useState(false);
+  const [submittedAt, setSubmittedAt] = useState<string | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const selectedProofCriterion = proofCriteriaById.get(proofCriterionId) ?? PROOF_CATEGORY_SECTIONS[0].items[0];
   const uploadedProofCount = proofUrls(proofUrl).filter((url) =>
@@ -183,7 +198,10 @@ export default function CongDRLPage() {
       const date = semester.data;
       const error = semester.error || lock.error ? "Không kiểm tra được cổng nộp phiếu. Vui lòng tải lại trang." : undefined;
       const open = !error && !branchLocked && Boolean(date?.is_active && now >= semesterBoundary(date.start_date) && now < semesterCloseTime(date));
-      setPortalStatus({ semester: selectedSemester, open, branchLocked, error });
+      setPortalStatus((previous) => {
+        if (error && previous?.semester === selectedSemester && !previous.error) return previous;
+        return { semester: selectedSemester, open, branchLocked, error };
+      });
     }
     const timer = window.setInterval(refreshPortal, 15000);
     window.addEventListener("focus", refreshPortal);
@@ -242,6 +260,7 @@ export default function CongDRLPage() {
         .eq("mssv", mssv)
         .eq("semester_id", semesterId)
         .maybeSingle();
+      setSubmittedAt(drlData?.submitted_at ?? null);
 
       const previousScores = draft
         ? draft.extraPoints ? { extraPoints: draft.extraPoints } : draft.scores
@@ -318,13 +337,7 @@ export default function CongDRLPage() {
   };
 
   const proofPointsByItem = criterionProofPoints(proofs, itemIdsByCode);
-  const savedProofLinks: Record<string, string> = {};
-  for (const proof of proofs) {
-    const itemId = getProofCriterionId(proof.category_code, itemIdsByCode);
-    if (itemId && isCriterionProof(proof.source) && proof.image) {
-      savedProofLinks[itemId] = combineProofs(savedProofLinks[itemId], proof.image);
-    }
-  }
+  const savedProofLinks = getCriterionProofLinks(proofs);
   const readOnlySubmission = canEditForm ? null : submittedForm;
   const itemScores = readOnlySubmission?.scores ?? Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
     section.items.map((item) => [
@@ -355,7 +368,7 @@ export default function CongDRLPage() {
         <input
           type="number"
           inputMode="decimal"
-          disabled={!canEditForm}
+          disabled={!canEditForm || loading || submittingForm}
           min={0}
           step="any"
           placeholder={editing ? undefined : String(evidenceScore)}
@@ -369,6 +382,14 @@ export default function CongDRLPage() {
           onChange={(event) => {
             setScoreError(null);
             setScoreInput({ itemId: item.id, value: event.target.value, changed: true });
+            const score = Number(event.target.value);
+            if (event.currentTarget.validity.badInput || !Number.isFinite(score) || score < 0 || score === additionalScore) return;
+            markDraftDirty();
+            setExtraPoints((previous) => ({ ...previous, [item.id]: score }));
+            draftSync.record({
+              id: crypto.randomUUID(), itemId: item.id, score, at: new Date().toISOString(),
+              base: { extraPoints, itemProofs, evidence: draftEvidence },
+            });
           }}
           onBlur={(event) => {
             setScoreInput(null);
@@ -377,8 +398,6 @@ export default function CongDRLPage() {
               setScoreError({ itemId: item.id, message: "Vui lòng nhập điểm hợp lệ." });
               return;
             }
-            markDraftDirty();
-            setExtraPoints((previous) => ({ ...previous, [item.id]: displayedAdditional }));
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -423,7 +442,7 @@ export default function CongDRLPage() {
     e.currentTarget.value = "";
     if (!files.length) return;
 
-    if (!canEditForm || loading || submittingProof || uploadingItemId) return;
+    if (!canEditForm || loading || submittingForm || submittingProof || uploadingItemId) return;
     setUploadingItemId(itemId);
     try {
       const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
@@ -457,6 +476,30 @@ export default function CongDRLPage() {
 
   const grandTotalScore = readOnlySubmission?.total ?? getDrlTotalScore(itemScores);
   const resultScore = loading ? null : finalScore ?? submittedForm?.total ?? null;
+  const draftEvidence = Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
+    section.items.map((item) => [item.id, item.fixedScore ?? proofPointsByItem[item.id] ?? 0]),
+  ));
+  const draftSync = useDrlDraftSync({
+    mssv: currentUser?.mssv, semester: selectedSemester, enabled: !loading, submittedAt,
+    onSnapshot(snapshot, version) {
+      if (version) {
+        if (!version.submitted_at || Date.parse(version.submitted_at) === Date.parse(submittedAt ?? "") || !snapshot.scores) return;
+        setSubmittedAt(version.submitted_at);
+        setSubmittedForm({ scores: snapshot.scores, total: snapshot.total ?? getDrlTotalScore(snapshot.scores) });
+        setDrlStatus("Đã nộp");
+        setSavedStatus("Đã nộp");
+        setFinalScore(null);
+        setEditingSubmittedForm(false);
+        draftDirtyRef.current = false;
+        setDraftSavedAt(null);
+        try { localStorage.removeItem(getDraftKey(currentUser.mssv, selectedSemester)); } catch {}
+        setItemProofs(snapshot.itemProofs);
+      } else {
+        setItemProofs((previous) => ({ ...previous, ...snapshot.itemProofs }));
+      }
+      setExtraPoints(snapshot.extraPoints);
+    },
+  });
 
   const handleDeleteProof = (proof: any) => setPendingSavedProof(proof);
 
@@ -621,23 +664,46 @@ export default function CongDRLPage() {
   };
 
   const handleSubmitDRLForm = async () => {
-    if (!canEditForm || loading || submittingProof || uploadingItemId) return;
+    if (!canEditForm || loading || submittingForm || submittingProof || uploadingItemId) return;
     if (Object.values(itemScores).some((score) => !Number.isFinite(score))) {
       setNotice({ type: "error", title: "Điểm tiêu chí chưa hợp lệ", message: "Vui lòng kiểm tra lại điểm minh chứng và điểm nhập thêm." });
       return;
     }
 
+    setSubmittingForm(true);
     try {
-      const proofItemIds = new Set([...Object.keys(itemProofs), ...Object.keys(savedProofLinks)]);
+      const journal = await draftSync.flush();
+      if (!journal) {
+        setNotice({ type: "error", title: "Chưa nộp được phiếu ĐRL", message: "Bản nháp cần đồng bộ trước khi nộp. Hãy kiểm tra trạng thái đồng bộ và thử lại." });
+        return;
+      }
+      if (journal.submittedAt && Date.parse(journal.submittedAt) !== Date.parse(submittedAt ?? "")) {
+        setNotice({ type: "error", title: "Phiếu đã thay đổi", message: "Phiếu vừa được nộp trên thiết bị khác. Hãy kiểm tra bản mới trước khi nộp lại." });
+        return;
+      }
+      const latestDraft = journal.latest?.is_final ? null : journal.latest?.snapshot;
+      const pointsToSubmit = latestDraft?.extraPoints ?? extraPoints;
+      const { data: latestProofs, error: proofError } = await supabase.from("proofs").select("*")
+        .eq("mssv", currentUser.mssv).eq("semester_id", selectedSemester);
+      if (proofError) throw new Error("Chưa tải được điểm minh chứng. Bản nháp vẫn được giữ, vui lòng thử lại.");
+      const evidenceToSubmit = criterionProofPoints(latestProofs, itemIdsByCode);
+      const scoresToSubmit = Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
+        section.items.map((item) => [
+          item.id, item.fixedScore ?? criterionScore(evidenceToSubmit[item.id] ?? 0, pointsToSubmit[item.id] ?? 0),
+        ]),
+      ));
+      const proofLinksToSubmit = getCriterionProofLinks(latestProofs);
+      const linksToSubmit = { ...latestDraft?.itemProofs, ...itemProofs };
+      const proofItemIds = new Set([...Object.keys(linksToSubmit), ...Object.keys(proofLinksToSubmit)]);
       const mssv = currentUser.mssv;
       const semesterId = selectedSemester;
       const submission = {
         student_name: currentUser.fullName,
         student_class: currentUser.studentClass,
-        self_score: grandTotalScore,
-        scores_detail: { ...itemScores, extraPoints },
+        self_score: getDrlTotalScore(scoresToSubmit),
+        scores_detail: { ...scoresToSubmit, extraPoints: pointsToSubmit, _draftVersion: journal.latest?.version ?? 0 },
         proofs_detail: Object.fromEntries(await Promise.all(Array.from(proofItemIds,
-          async (id) => [id, await storeProofImages(combineProofs(itemProofs[id], savedProofLinks[id]))]
+          async (id) => [id, await storeProofImages(combineProofs(linksToSubmit[id], proofLinksToSubmit[id]))]
         ))),
         status: "Đã nộp",
         submitted_at: new Date().toISOString(),
@@ -678,7 +744,9 @@ export default function CongDRLPage() {
         setDrlStatus("Đã nộp");
         setSavedStatus("Đã nộp");
         setFinalScore(null);
-        setSubmittedForm({ total: submission.self_score, scores: itemScores });
+        setSubmittedForm({ total: submission.self_score, scores: scoresToSubmit });
+        draftSync.clear();
+        void notifyDrlSubmission(mssv, semesterId).catch(() => undefined);
         try {
           window.localStorage.removeItem(getDraftKey(currentUser.mssv, selectedSemester));
         } catch {
@@ -691,6 +759,8 @@ export default function CongDRLPage() {
       }
     } catch (err: any) {
       setNotice({ type: "error", title: "Lỗi hệ thống", message: err.message || "Vui lòng thử lại." });
+    } finally {
+      setSubmittingForm(false);
     }
   };
 
@@ -740,7 +810,7 @@ export default function CongDRLPage() {
             <span className="text-xs font-bold text-slate-700 whitespace-nowrap">Đang xem học kỳ:</span>
             <select
               value={selectedSemester}
-              disabled={loading || uploadingFile || submittingProof || uploadingItemId !== null || deletingProofId !== null}
+              disabled={loading || uploadingFile || submittingProof || submittingForm || uploadingItemId !== null || deletingProofId !== null}
               onChange={(e) => setSelectedSemester(e.target.value)}
               className="w-full sm:w-auto min-w-0 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-[#004A52] outline-none bg-slate-50"
             >
@@ -1051,9 +1121,6 @@ export default function CongDRLPage() {
                     <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
                       Nhập trực tiếp số điểm cho từng mục và đính kèm minh chứng nếu có.
                     </p>
-                    <p className="mt-1 text-[10px] font-semibold text-emerald-600">
-                      {draftSavedAt ? "Đã lưu tạm trên trình duyệt — có thể khôi phục khi tải lại trang." : "Dữ liệu sẽ được lưu tạm trên trình duyệt khi bạn nhập."}
-                    </p>
                   </>
                 )}
               </div>
@@ -1061,6 +1128,52 @@ export default function CongDRLPage() {
                 <DRLStatusBadge status={drlDisplayStatus} size="sm" />
               </div>
             </div>
+
+            {(canEditForm || draftSync.journal?.history.length || draftSync.state.pending || draftSync.state.error) ? (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                <p role="status">
+                  {draftSync.state.localError ? "Trình duyệt không lưu được bản sao ngoại tuyến. Hãy giữ trang này mở." :
+                    draftSync.state.pending ? `${draftSync.state.pending} thay đổi đang chờ đồng bộ.` :
+                      draftSync.journal?.latest ? `Đã đồng bộ lần ${draftSync.journal.latest.version}.` : "Điểm được lưu tự động khi bạn nhập."}
+                </p>
+                {draftSync.state.error && <p className="text-amber-800">{draftSync.state.error}</p>}
+                {draftSync.state.conflict && (
+                  <div className="space-y-1 text-amber-900">
+                    <p>Phiếu đã được nộp trên thiết bị khác. Các thay đổi chưa gửi vẫn còn trên thiết bị này.</p>
+                    {isSemesterOpen && <button type="button" className="font-bold underline" onClick={() => {
+                      if (confirm("Áp dụng các thay đổi chưa gửi vào bản nháp mới?")) {
+                        const latest = draftSync.journal?.latest;
+                        if (latest?.is_final && latest.snapshot.scores) {
+                          setSubmittedForm({
+                            scores: latest.snapshot.scores,
+                            total: latest.snapshot.total ?? getDrlTotalScore(latest.snapshot.scores),
+                          });
+                          setDrlStatus("Đã nộp");
+                          setSavedStatus("Đã nộp");
+                          setFinalScore(null);
+                        }
+                        setSubmittedAt(draftSync.journal?.submittedAt ?? null);
+                        setEditingSubmittedForm(true);
+                        draftSync.replaceBase();
+                      }
+                    }}>Áp dụng vào bản nháp mới</button>}
+                  </div>
+                )}
+                {Boolean(draftSync.journal?.history.length) && (
+                  <details>
+                    <summary className="cursor-pointer font-bold text-[#004A52]">Lịch sử lưu điểm</summary>
+                    <ol className="mt-2 max-h-48 space-y-1 overflow-auto">
+                      {draftSync.journal?.history.map((version) => (
+                        <li key={version.version}>
+                          Lần {version.version} · {new Date(version.changed_at).toLocaleString("vi-VN")}
+                          {version.is_final ? " · Đã nộp phiếu" : version.item_id ? ` · Mục ${criterionCode(version.item_id)}` : ""}
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                )}
+              </div>
+            ) : null}
 
             {submittedForm && isSemesterOpen && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -1071,7 +1184,7 @@ export default function CongDRLPage() {
                 </span>
                 <button
                   type="button"
-                  disabled={loading || submittingProof || uploadingItemId !== null}
+                  disabled={loading || submittingProof || submittingForm || uploadingItemId !== null}
                   onClick={() => setEditingSubmittedForm(!editingSubmittedForm)}
                   className="rounded-lg bg-white px-3 py-2 font-bold text-[#004A52] shadow-sm hover:bg-slate-100 disabled:opacity-50"
                 >
@@ -1222,11 +1335,11 @@ export default function CongDRLPage() {
 
               {canEditForm ? (
                 <button
-                  disabled={loading || submittingProof || uploadingItemId !== null}
+                  disabled={loading || submittingProof || submittingForm || uploadingItemId !== null}
                   onClick={handleSubmitDRLForm}
                   className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#004A52] hover:bg-[#00343a] text-white font-bold text-xs shadow-md transition uppercase tracking-wider"
                 >
-                  NỘP PHIẾU ĐIỂM RÈN LUYỆN VỀ BCH CHI ĐOÀN
+                  {submittingForm ? "Đang đồng bộ và nộp phiếu..." : "NỘP PHIẾU ĐIỂM RÈN LUYỆN VỀ BCH CHI ĐOÀN"}
                 </button>
               ) : !isSemesterOpen && (
                 <span className="text-xs font-bold text-slate-500">{closedPortalMessage}</span>
@@ -1239,7 +1352,7 @@ export default function CongDRLPage() {
         {activeTab === "result" && (
           <div className="bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-8 shadow-sm border border-slate-200 text-center space-y-4">
             <h2 className="text-base font-black text-[#004A52] uppercase">
-              KẾT QUẢ ĐIỂM RÈN LUYỆN ({selectedSemester})
+              KẾT QUẢ ĐIỂM RÈN LUYỆN ({semesters.find((row) => row.id === selectedSemester)?.title || selectedSemester})
             </h2>
 
             <div className="py-6">

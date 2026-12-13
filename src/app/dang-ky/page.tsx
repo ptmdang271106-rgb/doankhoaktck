@@ -7,13 +7,14 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import DOMPurify from "dompurify";
 import { eventWithImages } from "@/lib/event-images";
+import { formatEventTime, registrationClosed } from "@/lib/event-attendance";
 import Footer from "@/components/Footer";
 
 export default function SuKienHoatDongPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [events, setEvents] = useState<any[]>([]);
-  const [registeredTitles, setRegisteredTitles] = useState<string[]>([]);
+  const [registrations, setRegistrations] = useState<{ event_id?: string | null; event_title: string }[]>([]);
   const [selectedEventToRegister, setSelectedEventToRegister] = useState<any>(null);
   const [note, setNote] = useState("");
   const [successToast, setSuccessToast] = useState("");
@@ -104,10 +105,10 @@ export default function SuKienHoatDongPage() {
     if (user) {
       const { data: regData } = await supabase
         .from("registrations")
-        .select("event_title")
+        .select("event_id,event_title")
         .eq("mssv", user.mssv);
       if (regData) {
-        setRegisteredTitles(regData.map((r) => r.event_title));
+        setRegistrations(regData);
       }
     }
   };
@@ -196,7 +197,7 @@ export default function SuKienHoatDongPage() {
   }, []);
 
   const handleOpenRegisterModal = (ev: any) => {
-    if (!currentUser) {
+    if (currentUser?.role !== "student") {
       alert("Vui lòng đăng nhập tài khoản sinh viên trước khi đăng ký!");
       router.push("/dang-nhap?redirect=/dang-ky");
       return;
@@ -206,7 +207,11 @@ export default function SuKienHoatDongPage() {
   };
 
   const handleConfirmRegister = async () => {
-    if (!selectedEventToRegister || !currentUser) return;
+    if (!selectedEventToRegister || currentUser?.role !== "student") return;
+    if (registrationClosed(selectedEventToRegister)) {
+      setSelectedEventToRegister(null);
+      return alert("Sự kiện đã bắt đầu và đã đóng đăng ký. Bạn vẫn có thể quét mã để ghi nhận có mặt.");
+    }
 
     const newReg = {
       event_id: selectedEventToRegister.id,
@@ -222,7 +227,7 @@ export default function SuKienHoatDongPage() {
       return;
     }
 
-    setRegisteredTitles([...registeredTitles, selectedEventToRegister.title]);
+    setRegistrations((previous) => [...previous, { event_id: newReg.event_id, event_title: newReg.event_title }]);
     setSelectedEventToRegister(null);
     setSuccessToast(`Đăng ký thành công hoạt động: ${selectedEventToRegister.title}`);
     setTimeout(() => setSuccessToast(""), 4000);
@@ -290,7 +295,12 @@ export default function SuKienHoatDongPage() {
               </div>
             ) : (
               displayedEvents.map((ev, idx) => {
-                const isRegistered = registeredTitles.includes(ev.title);
+                const uniqueTitle = !events.some((other) => other.id !== ev.id && other.title === ev.title);
+                const isRegistered = registrations.some((registration) =>
+                  registration.event_id ? String(registration.event_id) === String(ev.id)
+                    : uniqueTitle && registration.event_title === ev.title,
+                );
+                const closed = registrationClosed(ev);
 
                 return (
                   <div key={ev.id || idx} className="py-8 first:pt-0 group">
@@ -325,9 +335,11 @@ export default function SuKienHoatDongPage() {
                           )}
 
                           <div className="mt-3 text-xs text-slate-500 space-y-1 font-medium">
-                            <div><strong>Thời gian:</strong> {ev.time}</div>
+                            <div><strong>Thời gian:</strong> {formatEventTime(ev.time)}</div>
                             <div><strong>Địa điểm:</strong> {ev.location}</div>
-                            <div className="text-red-600 font-semibold text-[11px]"><strong>Hạn chót:</strong> {ev.deadline}</div>
+                            <div className="text-red-600 font-semibold text-[11px]">
+                              <strong>{ev.deadline?.includes("T") ? "Kết thúc điểm danh:" : "Hạn chót:"}</strong> {formatEventTime(ev.deadline)}
+                            </div>
                           </div>
                         </div>
 
@@ -336,6 +348,8 @@ export default function SuKienHoatDongPage() {
                             <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold px-4 py-2 rounded-lg">
                               Đã đăng ký tham gia
                             </span>
+                          ) : closed ? (
+                            <span className="text-xs font-semibold text-slate-600">Đã đóng đăng ký</span>
                           ) : (
                             <button
                               onClick={() => handleOpenRegisterModal(ev)}
@@ -468,7 +482,7 @@ export default function SuKienHoatDongPage() {
                     {daysWithEvents.get(selectedDay)!.map((ev: any, idx: number) => (
                       <div key={idx} className="p-2.5 bg-orange-50/60 rounded-xl border border-orange-100 text-xs">
                         <p className="font-bold text-[#004A52] line-clamp-2">{ev.title}</p>
-                        <p className="text-[11px] text-slate-600 mt-1">{ev.time}</p>
+                        <p className="text-[11px] text-slate-600 mt-1">{formatEventTime(ev.time)}</p>
                         <p className="text-[11px] text-emerald-700 font-semibold mt-0.5">+{ev.points} ĐRL</p>
                       </div>
                     ))}

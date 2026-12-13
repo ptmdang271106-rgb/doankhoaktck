@@ -39,3 +39,22 @@ export function semesterCloseTime(semester: { end_date: string; closed_at?: stri
   const deadline = semesterBoundary(semester.end_date, true);
   return semester.closed_at ? Math.min(deadline, Date.parse(semester.closed_at)) : deadline;
 }
+
+export type DrlSemester = {
+  id: string;
+  title: string;
+  start_date: string;
+  end_date: string;
+  is_active: boolean;
+  closed_at: string | null;
+};
+
+export function semesterDateInput(value: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return "";
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(time);
+  return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type)?.value).join("-");
+}

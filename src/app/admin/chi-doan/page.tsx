@@ -15,6 +15,8 @@ import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components
 import { drlFormProofSource } from "@/lib/drl-proof-scores";
 import { DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { getEventQr } from "@/lib/event-qr";
+import CriterionReview from "./CriterionReview";
+import StaffWorkspace, { WorkspaceStats, type StaffNavItem } from "../StaffWorkspace";
 
 function formatAttendanceDateTime(value: unknown) {
   const date = new Date(String(value || ""));
@@ -44,11 +46,13 @@ async function createUniqueAttendanceCode() {
 export default function ChiDoanDashboard() {
   const router = useRouter();
   const [activeSection, setActiveSection] = useState<"attendance" | "review" | "members" | "officers">("review");
-  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [currentOfficer, setCurrentOfficer] = useState<any>(null);
   const [studentsInClass, setStudentsInClass] = useState<any[]>([]);
   const [semesters, setSemesters] = useState<any[]>([]);
   const [reviewSemester, setReviewSemester] = useState("");
+  const [reviewMode, setReviewMode] = useState<"criteria" | "student">("criteria");
+  const [criterionEdits, setCriterionEdits] = useState(false);
+  const [savingCriteria, setSavingCriteria] = useState(false);
   const [reviewStatusFilter, setReviewStatusFilter] = useState("Tất cả");
   const [reviewSearch, setReviewSearch] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
@@ -102,7 +106,7 @@ export default function ChiDoanDashboard() {
     : "";
 
   async function sendReview() {
-    if (sendUnavailable || branchReview || savingReview) return;
+    if (sendUnavailable || branchReview || savingReview || savingCriteria) return;
     if (!confirm("Gửi bảng điểm toàn bộ đoàn viên lên BTV Đoàn khoa? Đoàn viên chưa nộp được ghi 0 điểm. Cổng nộp của chi đoàn sẽ khóa ngay.")) return;
     setSavingReview(true);
     setWorkflowError("");
@@ -197,7 +201,10 @@ export default function ChiDoanDashboard() {
     if (!currentOfficer) return;
     const timer = window.setInterval(async () => {
       const { data } = await supabase.from("drl_semesters").select("*").order("created_at", { ascending: false });
-      if (data) setSemesters(data);
+      if (data) {
+        setSemesters(data);
+        setReviewSemester((current) => data.some((row) => row.id === current) ? current : data[0]?.id || "");
+      }
     }, 15000);
     return () => window.clearInterval(timer);
   }, [currentOfficer]);
@@ -419,7 +426,7 @@ export default function ChiDoanDashboard() {
     void loadSubmissions();
     const timer = window.setInterval(loadSubmissions, 30000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [studentsInClass, reviewSemester, approvedCount, branchReview?.approved_at]);
+  }, [studentsInClass, reviewSemester, reviewRefresh, approvedCount, branchReview?.approved_at]);
 
   const getStudentSub = (mssv: string) => {
     return submissionsMap[`${mssv}_${reviewSemester}`];
@@ -437,6 +444,7 @@ export default function ChiDoanDashboard() {
     : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
     : !branchReviews?.data ? "Đang kiểm tra bảng điểm."
     : studentsInClass.length === 0 ? "Chi đoàn chưa có đoàn viên để gửi bảng điểm."
+    : criterionEdits ? "Hãy lưu các điểm đã chỉnh theo tiêu chí trước khi gửi."
     : gradedCount < daNopCount ? "Hãy lưu điểm cho các phiếu đã nộp trước khi gửi."
     : "";
 
@@ -447,6 +455,17 @@ export default function ChiDoanDashboard() {
   const branchApprovedCount = studentsInClass.filter((student) => reviewStatus(getStudentSub(student.mssv)) === "BCH Chi đoàn đã duyệt").length;
 
   const matchingStudents = searchStudents(statusFilteredStudents, reviewSearch);
+
+  const changeReviewView = (mode: typeof reviewMode, nextSemester = reviewSemester) => {
+    if (savingCriteria || savingReview || (mode === reviewMode && nextSemester === reviewSemester)) return;
+    if (criterionEdits && !window.confirm("Bỏ các điểm chỉnh theo tiêu chí chưa lưu?")) return;
+    reviewRequest.current++;
+    setSelectedStudent(null);
+    setWorkflowError("");
+    setCriterionEdits(false);
+    setReviewMode(mode);
+    setReviewSemester(nextSemester);
+  };
 
   const focusMobileReviewElement = (target: { current: HTMLElement | null }) => {
     if (!window.matchMedia("(max-width: 1023px)").matches) return;
@@ -584,70 +603,32 @@ export default function ChiDoanDashboard() {
 
   if (!currentOfficer) return workflowError ? <p role="alert" className="p-6 text-red-700">{workflowError}</p> : null;
 
+  const branchNavigation: StaffNavItem<typeof activeSection>[] = [
+    { id: "review", label: "Chấm điểm rèn luyện", icon: "check" },
+    { id: "attendance", label: "Điểm danh chi đoàn", icon: "calendar" },
+    { id: "members", label: "Danh sách đoàn viên", icon: "users", count: studentsInClass.length },
+    ...(currentOfficer.branchRank !== "secretary" ? [{ id: "officers", label: "Cán bộ chi đoàn", icon: "shield" } as const] : []),
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-100 p-4 sm:p-6 font-sans text-slate-800">
-      <div className="max-w-7xl mx-auto space-y-6">
-
-        {/* HEADER */}
-        <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <button type="button" onClick={() => setIsMobileNavOpen(true)} aria-label="Mở menu quản trị" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-[#004A52] lg:hidden">
-              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" aria-hidden="true"><path strokeLinecap="round" d="M4 6h16M4 12h16M4 18h16" /></svg>
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-black text-[#004A52] uppercase">
-                QUẢN LÝ CHI ĐOÀN
-              </h1>
-              <p className="text-xs text-slate-500 mt-1">
-                {branchRanks[currentOfficer.branchRank as BranchRank]}: <strong className="text-[#EE6425]">{currentOfficer.fullName}</strong> | Lớp quản lý: <strong>{currentOfficer.studentClass}</strong>
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto">
-            <Link href="/" className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
-              Về trang chủ
-            </Link>
-            <button onClick={handleLogout} className="px-4 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 font-bold text-xs transition">
-              Đăng xuất
-            </button>
-          </div>
-        </div>
-
-        <div className="lg:grid lg:grid-cols-[210px_minmax(0,1fr)] lg:items-start lg:gap-5">
-          {isMobileNavOpen && <button type="button" aria-label="Đóng menu" onClick={() => setIsMobileNavOpen(false)} className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[1px] lg:hidden" />}
-
-          <nav
-            aria-label="Menu quản trị Chi đoàn"
-            className={`${isMobileNavOpen ? "fixed inset-y-0 left-0 z-50 flex w-72" : "hidden"} flex-col gap-1 bg-white p-4 shadow-2xl lg:sticky lg:top-4 lg:z-10 lg:flex lg:w-auto lg:rounded-2xl lg:border lg:border-slate-200 lg:p-2 lg:shadow-sm`}
-          >
-            <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-3 lg:hidden">
-              <span className="text-xs font-black uppercase text-[#004A52]">Menu Chi đoàn</span>
-              <button type="button" onClick={() => setIsMobileNavOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-lg font-bold text-slate-500">×</button>
-            </div>
-            <button
-              type="button"
-              onClick={() => { setActiveSection("attendance"); setIsMobileNavOpen(false); }}
-              className={`w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold transition ${activeSection === "attendance" ? "bg-[#EE6425] text-white shadow-sm" : "text-slate-600 hover:bg-slate-50"}`}
-            >
-              Điểm danh Chi đoàn
-            </button>
-            <button
-              type="button"
-              onClick={() => { setActiveSection("review"); setIsMobileNavOpen(false); }}
-              className={`w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold transition ${activeSection === "review" ? "bg-[#EE6425] text-white shadow-sm" : "text-slate-600 hover:bg-slate-50"}`}
-            >
-              Chấm điểm rèn luyện
-            </button>
-            <button type="button" onClick={() => { setActiveSection("members"); setIsMobileNavOpen(false); }} className={`w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold ${activeSection === "members" ? "bg-[#EE6425] text-white" : "text-slate-600 hover:bg-slate-50"}`}>Danh sách đoàn viên</button>
-            <button type="button" onClick={() => { setActiveSection("officers"); setIsMobileNavOpen(false); }} className={`w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold ${activeSection === "officers" ? "bg-[#EE6425] text-white" : "text-slate-600 hover:bg-slate-50"}`}>Cán bộ chi đoàn</button>
-            <div className="mt-3 border-t border-slate-100 pt-3 text-[10px] leading-4 text-slate-400">
-              Lớp quản lý<br /><strong className="text-slate-600">{currentOfficer.studentClass}</strong>
-            </div>
-          </nav>
-
-          <main className="min-w-0">
+    <StaffWorkspace
+      role={branchRanks[currentOfficer.branchRank as BranchRank] || "Cán bộ chi đoàn"}
+      account={currentOfficer.fullName}
+      scope={currentOfficer.studentClass}
+      active={activeSection}
+      groups={[{ label: "Chi đoàn", items: branchNavigation }]}
+      onSelect={setActiveSection}
+      onLogout={handleLogout}
+    >
+      {activeSection === "review" && (
+        <WorkspaceStats items={[
+          { label: "Đoàn viên", value: studentsInClass.length, icon: "users" },
+          { label: "Đã nộp phiếu", value: daNopCount + daDuyetCount, icon: "file", tone: "neutral" },
+          { label: branchReview ? "BTV đã duyệt" : "Chi đoàn đã chấm", value: branchReview?.approved_at ? daNopCount + daDuyetCount : branchReview ? approvedCount : gradedCount, icon: "check", tone: "amber" },
+        ]} />
+      )}
             {(workflowError || branchReviews?.error) && <p role="alert" className="mb-3 text-sm text-red-700">{workflowError || branchReviews?.error}</p>}
-            {semester && (
+            {activeSection === "review" && semester && (
               <section className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-sm" aria-live="polite">
                 <div>
                   <h2 className="font-bold text-[#004A52]">{semester.title}</h2>
@@ -662,19 +643,24 @@ export default function ChiDoanDashboard() {
                 </div>
                 {!branchReview && (
                   <div className="space-y-1">
-                    <button type="button" disabled={savingReview || Boolean(sendUnavailable)} onClick={sendReview} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Gửi điểm lên BTV Đoàn khoa</button>
+                    <button type="button" disabled={savingReview || savingCriteria || Boolean(sendUnavailable)} onClick={sendReview} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">Gửi điểm lên BTV Đoàn khoa</button>
                     {sendUnavailable && <p className="text-xs text-slate-600">{sendUnavailable}</p>}
                   </div>
                 )}
                 {branchReview?.approved_at && <button onClick={() => void approvedScoreFile(reviewSemester).catch((err: Error) => setWorkflowError(err.message))} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white">Xuất Excel điểm chi đoàn</button>}
               </section>
             )}
-            {activeSection === "officers" && <BranchOfficers key={currentOfficer.studentClass} branch={currentOfficer.studentClass} rank={currentOfficer.branchRank} />}
+            {activeSection === "officers" && currentOfficer.branchRank !== "secretary" && (
+              <BranchOfficers key={currentOfficer.studentClass} branch={currentOfficer.studentClass} rank={currentOfficer.branchRank} />
+            )}
             {activeSection === "members" && (
               <section className="rounded-2xl border border-slate-200 bg-white p-5">
                 <h2 className="font-bold text-[#004A52]">Đoàn viên chi đoàn {currentOfficer.studentClass}</h2>
-                <ul className="divide-y divide-slate-100 text-sm">
-                  {studentsInClass.map((student) => <li className="py-2" key={student.mssv}><strong>{student.mssv}</strong> · {student.full_name}</li>)}
+                <ul className="mt-4 grid gap-2 text-sm sm:grid-cols-2 xl:grid-cols-3">
+                  {studentsInClass.map((student) => <li className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3" key={student.mssv}>
+                    <strong className="block">{student.full_name}</strong>
+                    <span className="mt-1 block font-mono text-xs text-[#007A87]">{student.mssv}</span>
+                  </li>)}
                 </ul>
               </section>
             )}
@@ -682,7 +668,6 @@ export default function ChiDoanDashboard() {
         {activeSection === "attendance" && <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-col gap-2 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-[#EE6425]">Quản lý điểm danh</span>
               <h2 className="mt-1 text-lg font-black text-[#004A52]">Điểm danh Chi đoàn {currentOfficer.studentClass}</h2>
               <p className="mt-1 text-xs text-slate-500">Chỉ sinh viên thuộc lớp được phân công mới có thể sử dụng mã điểm danh.</p>
             </div>
@@ -757,11 +742,11 @@ export default function ChiDoanDashboard() {
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-center"><div className="text-xl font-black text-[#004A52]">{attendanceRows.length}</div><div className="text-[10px] font-bold text-slate-500">Sĩ số</div></div>
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-center"><div className="text-xl font-black text-emerald-700">{attendedCount}</div><div className="text-[10px] font-bold text-emerald-600">Đã điểm danh</div></div>
-                <div className="rounded-2xl border border-red-200 bg-red-50 p-3 text-center"><div className="text-xl font-black text-red-700">{absentCount}</div><div className="text-[10px] font-bold text-red-600">Chưa điểm danh</div></div>
-              </div>
+              <WorkspaceStats items={[
+                { label: "Sĩ số", value: attendanceRows.length, icon: "users", tone: "neutral" },
+                { label: "Đã điểm danh", value: attendedCount, icon: "check" },
+                { label: "Chưa điểm danh", value: absentCount, icon: "calendar", tone: "amber" },
+              ]} />
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <button type="button" disabled={!selectedAttendanceEvent} onClick={() => exportAttendance("attended")} className="rounded-xl bg-emerald-600 px-3 py-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40">Tải file đã điểm danh</button>
@@ -769,8 +754,8 @@ export default function ChiDoanDashboard() {
                 <button type="button" disabled={!selectedAttendanceEvent} onClick={() => exportAttendance("all")} className="rounded-xl bg-[#007A87] px-3 py-2.5 text-[11px] font-bold text-white hover:bg-[#00606b] disabled:opacity-40">Tải file tổng hợp</button>
               </div>
 
-              <div className="max-h-72 overflow-auto rounded-2xl border border-slate-200">
-                <table className="w-full min-w-[620px] text-left text-xs">
+              <div className="overflow-auto sm:max-h-96 sm:rounded-xl sm:border sm:border-slate-200">
+                <table className="staff-responsive-table w-full min-w-[440px] text-left text-xs">
                   <thead className="sticky top-0 bg-slate-100 text-[11px] text-slate-600">
                     <tr><th className="px-3 py-2.5">MSSV</th><th className="px-3 py-2.5">Họ và tên</th><th className="px-3 py-2.5">Trạng thái</th><th className="px-3 py-2.5">Thời gian</th></tr>
                   </thead>
@@ -779,10 +764,10 @@ export default function ChiDoanDashboard() {
                       <tr><td colSpan={4} className="px-3 py-8 text-center text-slate-400">Đang tải thống kê...</td></tr>
                     ) : attendanceRows.map((row) => (
                       <tr key={row.mssv} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5 font-mono font-bold text-[#007A87]">{row.mssv}</td>
-                        <td className="px-3 py-2.5 font-semibold text-slate-700">{row.fullName}</td>
-                        <td className="px-3 py-2.5"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${row.attended ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600"}`}>{row.attended ? "Đã điểm danh" : "Chưa điểm danh"}</span></td>
-                        <td className="px-3 py-2.5 text-slate-500">{row.checkedAt ? new Date(row.checkedAt).toLocaleString("vi-VN") : "—"}</td>
+                        <td className="px-3 py-2.5 font-mono font-bold text-[#007A87]" data-label="MSSV">{row.mssv}</td>
+                        <td className="px-3 py-2.5 font-semibold text-slate-700" data-label="Họ và tên">{row.fullName}</td>
+                        <td className="px-3 py-2.5" data-label="Trạng thái"><span className={`inline-block rounded-full px-2 py-1 text-xs font-bold ${row.attended ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600"}`}>{row.attended ? "Đã điểm danh" : "Chưa điểm danh"}</span></td>
+                        <td className="px-3 py-2.5 text-slate-600" data-label="Thời gian">{row.checkedAt ? new Date(row.checkedAt).toLocaleString("vi-VN") : "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -792,25 +777,44 @@ export default function ChiDoanDashboard() {
           </div>
         </section>}
 
-        {activeSection === "review" && <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {activeSection === "review" && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex flex-wrap gap-2" aria-label="Cách chấm điểm">
+              {(["criteria", "student"] as const).map((mode) => (
+                <button type="button" key={mode} aria-pressed={reviewMode === mode}
+                  disabled={savingCriteria || savingReview} onClick={() => changeReviewView(mode)}
+                  className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-[#004A52] aria-pressed:bg-[#004A52] aria-pressed:text-white disabled:opacity-50"
+                >
+                  {mode === "criteria" ? "Theo tiêu chí" : "Theo đoàn viên"}
+                </button>
+              ))}
+            </div>
+            <select
+              aria-label="Học kỳ chấm điểm rèn luyện"
+              disabled={savingCriteria || savingReview}
+              value={reviewSemester}
+              onChange={(event) => changeReviewView(reviewMode, event.target.value)}
+              className="max-w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-[#004A52]"
+            >
+              {semesters.length ? semesters.map((row) => <option key={row.id} value={row.id}>{row.title}</option>)
+                : <option value="">Chưa có học kỳ</option>}
+            </select>
+          </div>
+        )}
+        {reviewMode === "criteria" && reviewSemester && (
+          <div hidden={activeSection !== "review"}>
+            <CriterionReview key={reviewSemester} semester={reviewSemester}
+              canGrade={canGrade && Boolean(branchReviews?.data) && !savingReview}
+              onSaving={setSavingCriteria} onDirty={setCriterionEdits}
+              onSaved={() => setReviewRefresh((value) => value + 1)}
+            />
+          </div>
+        )}
+        {activeSection === "review" && reviewMode === "student" && <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* CỘT TRÁI: DANH SÁCH SINH VIÊN LỚP */}
           <div className={`lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4 ${selectedStudent ? "hidden lg:block" : ""}`}>
             <div className="flex justify-between items-center pb-2 border-b border-slate-100 gap-2">
               <h3 ref={reviewListHeading} tabIndex={-1} className="scroll-mt-4 text-sm font-black text-[#004A52] uppercase">Danh sách sinh viên lớp</h3>
-              <select
-                aria-label="Học kỳ chấm điểm rèn luyện"
-                value={reviewSemester}
-                onChange={e => { reviewRequest.current++; setSelectedStudent(null); setWorkflowError(""); setReviewSemester(e.target.value); }}
-                className="border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-bold text-[#EE6425] outline-none bg-white max-w-[180px]"
-              >
-                {semesters.length > 0 ? (
-                  semesters.map((s) => (
-                    <option key={s.id} value={s.id}>{s.title}</option>
-                  ))
-                ) : (
-                  <option value="">Chưa có học kỳ</option>
-                )}
-              </select>
             </div>
 
             {/* CHỌN TRẠNG THÁI PHIẾU */}
@@ -1071,11 +1075,6 @@ export default function ChiDoanDashboard() {
             )}
           </div>
         </div>}
-          </main>
-        </div>
-
-      </div>
-
       {attendanceEventToDelete && (
         <div
           role="dialog"
@@ -1187,6 +1186,6 @@ export default function ChiDoanDashboard() {
           </div>
         </div>
       )}
-    </div>
+    </StaffWorkspace>
   );
 }

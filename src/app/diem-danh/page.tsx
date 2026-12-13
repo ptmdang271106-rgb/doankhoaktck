@@ -5,6 +5,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { branchAttendancePrefix, eventCheckinSource, eventCheckinTitle, legacyEventCheckinSource } from "@/lib/event-attendance";
 
 function calculateDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number) {
   const R = 6371e3;
@@ -84,6 +85,7 @@ export default function DiemDanhPage() {
     setErrorMsg("");
     setSuccessInfo(null);
 
+    if (currentUser?.role !== "student") return setErrorMsg("Hãy đăng nhập bằng tài khoản sinh viên để điểm danh.");
     const checkCode = qrCodeInput.trim();
     if (!checkCode) return setErrorMsg("Vui lòng nhập hoặc quét mã QR sự kiện!");
     setCheckingIn(true);
@@ -100,9 +102,8 @@ export default function DiemDanhPage() {
       return setErrorMsg("Mã QR không hợp lệ hoặc sự kiện chưa được mở trên hệ thống!");
     }
 
-    const branchCategoryPrefix = "Điểm danh Chi đoàn:";
-    const branchTargetClass = String(matchedEvent.category || "").startsWith(branchCategoryPrefix)
-      ? String(matchedEvent.category).slice(branchCategoryPrefix.length).trim()
+    const branchTargetClass = String(matchedEvent.category || "").startsWith(branchAttendancePrefix)
+      ? String(matchedEvent.category).slice(branchAttendancePrefix.length).trim()
       : "";
     if (branchTargetClass && branchTargetClass !== String(currentUser.studentClass || "").trim()) {
       setCheckingIn(false);
@@ -121,23 +122,41 @@ export default function DiemDanhPage() {
       return setErrorMsg(`Buổi điểm danh đã kết thúc lúc ${formatEventDateTime(matchedEvent.deadline)}.`);
     }
 
-    // 2. Kiểm tra danh sách đăng ký trên Supabase
+    const eventId = String(matchedEvent.id);
+    const source = branchTargetClass ? `${branchAttendancePrefix}${eventId}` : eventCheckinSource(eventId);
+    const title = eventCheckinTitle(matchedEvent.title);
+    let registered = false;
+    let uniqueTitle = false;
     if (!branchTargetClass) {
-      const { data: regList } = await supabase
-        .from("registrations")
-        .select("*")
-        .eq("mssv", currentUser.mssv)
-        .eq("event_title", matchedEvent.title);
-
-      if (!regList || regList.length === 0) {
+      const [registration, sameTitle] = await Promise.all([
+        supabase.from("registrations").select("mssv").eq("mssv", currentUser.mssv).eq("event_id", eventId).limit(1),
+        supabase.from("events").select("id").eq("title", matchedEvent.title).neq("id", eventId).limit(1),
+      ]);
+      if (registration.error || sameTitle.error) {
         setCheckingIn(false);
-        return setErrorMsg(`Bạn chưa đăng ký tham gia sự kiện "${matchedEvent.title}"!`);
+        return setErrorMsg("Không kiểm tra được đăng ký sự kiện. Vui lòng thử lại.");
+      }
+      registered = registration.data.length > 0;
+      uniqueTitle = sameTitle.data.length === 0;
+      if (!registered && uniqueTitle) {
+        const legacy = await supabase.from("registrations").select("mssv").eq("mssv", currentUser.mssv)
+          .is("event_id", null).eq("event_title", matchedEvent.title).limit(1);
+        if (legacy.error) {
+          setCheckingIn(false);
+          return setErrorMsg("Không kiểm tra được đăng ký sự kiện. Vui lòng thử lại.");
+        }
+        registered = legacy.data.length > 0;
       }
     }
 
     // 3. Kiểm tra GPS
     const radiusLimit = matchedEvent.gps_radius ? Number(matchedEvent.gps_radius) : 200;
     if (matchedEvent.gps_radius !== "none" && matchedEvent.lat && matchedEvent.lng) {
+      if (!branchTargetClass && Number.isFinite(startsAt) && Number.isFinite(endsAt) &&
+        endsAt > startsAt && (currentLat === null || currentLng === null)) {
+        setCheckingIn(false);
+        return setErrorMsg("Sự kiện yêu cầu vị trí GPS. Hãy bật quyền vị trí rồi tải lại trang để điểm danh.");
+      }
       if (currentLat !== null && currentLng !== null) {
         const dist = calculateDistanceInMeters(currentLat, currentLng, matchedEvent.lat, matchedEvent.lng);
         if (dist > radiusLimit) {
@@ -148,13 +167,16 @@ export default function DiemDanhPage() {
     }
 
     // 4. Kiểm tra xem đã điểm danh chưa
-    let existingQuery = supabase.from("proofs").select("*").eq("mssv", currentUser.mssv);
-    existingQuery = branchTargetClass
-      ? existingQuery.eq("source", `Điểm danh Chi đoàn:${matchedEvent.id}`)
-      : existingQuery.ilike("title", `%${matchedEvent.title}%`);
-    const { data: existingProof } = await existingQuery;
-
-    if (existingProof && existingProof.length > 0) {
+    const existingQuery = () => supabase.from("proofs").select("id").eq("mssv", currentUser.mssv).limit(1);
+    const [existingProof, legacyProof] = await Promise.all([
+      existingQuery().eq("source", source),
+      uniqueTitle ? existingQuery().eq("source", legacyEventCheckinSource).eq("title", title) : null,
+    ]);
+    if (existingProof.error || legacyProof?.error) {
+      setCheckingIn(false);
+      return setErrorMsg("Không kiểm tra được lượt điểm danh trước. Vui lòng thử lại.");
+    }
+    if (existingProof.data.length || legacyProof?.data?.length) {
       setCheckingIn(false);
       return setErrorMsg(`Bạn đã được điểm danh sự kiện "${matchedEvent.title}" trước đó rồi!`);
     }
@@ -163,10 +185,10 @@ export default function DiemDanhPage() {
     const newProof = {
       mssv: currentUser.mssv,
       full_name: currentUser.fullName,
-      title: `Được điểm danh hoạt động Tại sự kiện "${matchedEvent.title}"`,
+      title,
       category_code: matchedEvent.category_code || "III.8",
-      points: branchTargetClass ? (Number(matchedEvent.points) || 0) : (Number(matchedEvent.points) || 4),
-      source: branchTargetClass ? `Điểm danh Chi đoàn:${matchedEvent.id}` : "Điểm danh QR (GPS)",
+      points: branchTargetClass ? (Number(matchedEvent.points) || 0) : registered ? (Number(matchedEvent.points) || 4) : 0,
+      source,
       status: "Đã duyệt",
     };
 
@@ -188,6 +210,7 @@ export default function DiemDanhPage() {
     setSuccessInfo({
       eventTitle: matchedEvent.title,
       points: newProof.points,
+      unregistered: !branchTargetClass && !registered,
       code: newProof.category_code,
       location: matchedEvent.location,
     });
@@ -234,7 +257,8 @@ export default function DiemDanhPage() {
             </div>
             <p>Hoạt động: <strong>{successInfo.eventTitle}</strong></p>
             <p className="text-emerald-800">
-              Đã tự động cộng <strong>+{successInfo.points} Điểm</strong> tại <strong>Mục {successInfo.code}</strong> trong Cổng ĐRL.
+              {successInfo.unregistered ? "Đã ghi nhận có mặt. Lượt điểm danh chưa đăng ký có 0 điểm ĐRL."
+                : <>Đã tự động cộng <strong>+{successInfo.points} Điểm</strong> tại <strong>Mục {successInfo.code}</strong> trong Cổng ĐRL.</>}
             </p>
             <Link href="/tra-cuu" className="inline-block font-bold text-[#007A87] hover:underline pt-1">
               → Xem minh chứng tại Cổng ĐRL
@@ -249,13 +273,14 @@ export default function DiemDanhPage() {
             </label>
             <input
               type="text"
-              inputMode="numeric"
+              inputMode="text"
+              autoCapitalize="none"
               autoComplete="one-time-code"
               required
               value={qrCodeInput}
               onChange={(e) => setQrCodeInput(e.target.value.trimStart())}
-              placeholder="Nhập mã gồm 6 chữ số"
-              className="w-full border border-slate-300 rounded-xl px-4 py-3 text-center text-lg font-black tracking-[0.35em] font-mono outline-none focus:border-[#007A87]"
+              placeholder="Nhập hoặc dán mã sự kiện"
+              className="w-full border border-slate-300 rounded-xl px-4 py-3 text-center text-base font-bold font-mono outline-none focus:border-[#007A87]"
             />
           </div>
 

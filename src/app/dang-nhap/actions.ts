@@ -4,6 +4,7 @@ import { supabase } from "@/lib/supabase";
 import { createClient } from "@supabase/supabase-js";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { clearUploadSession, startUploadSession } from "@/lib/upload-session";
+import { clearStudentSession, startStudentSession } from "@/lib/student-session";
 
 import { clearStaffSession, staffDatabase, startStaffSession } from "@/lib/staff-session";
 
@@ -76,6 +77,7 @@ export async function loginWithPassword(username: string, password: string, role
       };
     }
     await startStaffSession(user.username, user.role === "super_admin", officerId, password);
+    await clearStudentSession();
     await startUploadSession();
     return { user };
   }
@@ -90,6 +92,7 @@ export async function loginWithPassword(username: string, password: string, role
   }
 
   await clearStaffSession();
+  await startStudentSession(data.mssv);
   await startUploadSession();
   return { user: { mssv: data.mssv, fullName: data.full_name, studentClass: data.student_class, email: data.email, role: "student" } };
 }
@@ -115,6 +118,7 @@ export async function loginWithGoogleSession(accessToken: string) {
   }
   if (!student) return null;
   await clearStaffSession();
+  await startStudentSession(student.mssv);
   await startUploadSession();
   return { mssv: student.mssv, fullName: student.full_name, studentClass: student.student_class, email: student.email || email, role: "student" };
 }
@@ -122,6 +126,7 @@ export async function loginWithGoogleSession(accessToken: string) {
 export async function endImageSession() {
   await clearUploadSession();
   await clearStaffSession();
+  await clearStudentSession();
 }
 
 export async function changeUserPassword(params: {

@@ -1,7 +1,7 @@
 "use server";
 
 import { currentStaff, staffDatabase } from "@/lib/staff-session";
-import { branchRanks, isSpecialStaffGroup, manageableBranchRanks, semesterBoundary, type BranchRank, type BranchSubmittedScore } from "@/lib/branch-workflow";
+import { branchRanks, isSpecialStaffGroup, manageableBranchRanks, semesterBoundary, type BranchRank, type BranchSubmittedScore, type DrlSemester } from "@/lib/branch-workflow";
 import { DRL_SECTIONS_FULL, getDrlTotalScore } from "@/lib/drl-criteria";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { canApproveFacultyDrl, canRevokeFacultyBoard, OFFICER_SENTINELS } from "@/lib/officer-roles";
@@ -105,11 +105,64 @@ export async function saveDrlSemester(input: { id: string; title: string; start_
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
   if (user?.role !== "super_admin") return { error: "Vui lòng đăng nhập lại bằng tài khoản quản trị." };
-  const start = semesterBoundary(input.start_date);
-  const end = semesterBoundary(input.end_date, true);
-  if (!(start < end)) return { error: "Ngày bắt đầu phải trước thời điểm hết hạn nộp." };
-  const { error } = await staffDatabase().from("drl_semesters").insert({ ...input, is_active: true });
-  return error ? { error: error.message } : { error: undefined };
+  const id = input.id.trim();
+  const title = input.title.trim();
+  if (!id || !title) return { error: "Vui lòng nhập mã và tên học kỳ." };
+  if (!validSemesterDate(input.start_date) || !validSemesterDate(input.end_date) ||
+      !(semesterBoundary(input.start_date) < semesterBoundary(input.end_date, true))) {
+    return { error: "Chọn ngày hợp lệ. Ngày kết thúc phải từ ngày bắt đầu trở đi." };
+  }
+  const { data, error } = await staffDatabase().from("drl_semesters")
+    .insert({ id, title, start_date: input.start_date, end_date: input.end_date, is_active: true })
+    .select(semesterColumns).single<DrlSemester>();
+  return error ? { error: error.code === "23505" ? "Mã học kỳ đã tồn tại." : error.message } : { data };
+}
+
+const semesterColumns = "id,title,start_date,end_date,is_active,closed_at";
+
+function validSemesterDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const utc = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(utc) && new Date(utc).toISOString().slice(0, 10) === value;
+}
+
+export async function updateDrlSemester(id: string, changes: { title: string; start_date?: string; end_date?: string }) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  if ((await currentStaff())?.role !== "super_admin") return { error: "Chỉ quản trị viên cao nhất được sửa học kỳ." };
+  const title = changes.title.trim();
+  if (!id || !title) return { error: "Vui lòng nhập tên học kỳ." };
+  if ((changes.start_date !== undefined && !validSemesterDate(changes.start_date)) ||
+      (changes.end_date !== undefined && !validSemesterDate(changes.end_date))) {
+    return { error: "Ngày học kỳ chưa hợp lệ." };
+  }
+
+  const db = staffDatabase();
+  if (changes.start_date === undefined && changes.end_date === undefined) {
+    const { data, error } = await db.from("drl_semesters").update({ title })
+      .eq("id", id).select(semesterColumns).maybeSingle<DrlSemester>();
+    return data ? { data } : { error: error?.message || "Không tìm thấy học kỳ cần sửa." };
+  }
+  const current = await db.from("drl_semesters").select(semesterColumns).eq("id", id).maybeSingle<DrlSemester>();
+  if (!current.data) return { error: current.error?.message || "Không tìm thấy học kỳ cần sửa." };
+  const start = changes.start_date ?? current.data.start_date;
+  const end = changes.end_date ?? current.data.end_date;
+  if (!(semesterBoundary(start) < semesterBoundary(end, true))) {
+    return { error: "Ngày kết thúc phải từ ngày bắt đầu trở đi." };
+  }
+  const { data, error } = await db.from("drl_semesters").update({ title, start_date: start, end_date: end })
+    .eq("id", id).eq("start_date", current.data.start_date).eq("end_date", current.data.end_date)
+    .select(semesterColumns).maybeSingle<DrlSemester>();
+  return data ? { data } : { error: error?.message || "Ngày học kỳ vừa thay đổi. Tải lại trang trước khi sửa tiếp." };
+}
+
+export async function deleteDrlSemester(id: string) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  if ((await currentStaff())?.role !== "super_admin") return { error: "Chỉ quản trị viên cao nhất được xóa học kỳ." };
+  if (!id.trim()) return { error: "Mã học kỳ chưa hợp lệ." };
+  const { error } = await staffDatabase().rpc("delete_empty_drl_semester", { p_semester: id });
+  if (error?.code === "PGRST202") return { error: "Máy chủ chưa bật chức năng xóa học kỳ. Cần chạy migration drl_semester_management.sql." };
+  if (error?.code === "23503") return { error: "Học kỳ đang có dữ liệu liên kết nên chưa thể xóa." };
+  return { error: error?.message };
 }
 
 export async function closeDrlSemester(id: string) {
@@ -188,6 +241,51 @@ export async function getApprovedBranchScores(semester: string) {
     .eq("branch_class", user.studentClass).not("approved_at", "is", null).maybeSingle();
   if (error || !data) return { error: error?.message || "BTV Đoàn khoa chưa duyệt bảng điểm." };
   return { data };
+}
+
+export async function getBranchCriterionReview(semester: string) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  if (user?.role !== "branch_admin" || !user.studentClass) {
+    return { error: "Vui lòng đăng nhập bằng tài khoản cán bộ chi đoàn." };
+  }
+  const db = staffDatabase();
+  const { data: students, error } = await db.from("students").select("mssv,full_name")
+    .eq("student_class", user.studentClass).order("full_name").order("mssv");
+  if (error) return { error: error.message };
+
+  // Keep each MSSV filter short and fetch every page of evidence.
+  const groups = [];
+  for (let index = 0; index < students.length; index += 60) {
+    groups.push(students.slice(index, index + 60).map((student) => student.mssv));
+  }
+  const results = await Promise.all(groups.map(async (members) => {
+    const [submissions, firstPage] = await Promise.all([
+      db.from("drl_submissions")
+        .select("mssv,semester_id,status,self_score,final_score,branch_score,scores_detail,branch_scores_detail,proofs_detail,submission_revision")
+        .eq("semester_id", semester).in("mssv", members),
+      db.from("proofs").select("id,mssv,category_code,title,status,image,source,points")
+        .eq("semester_id", semester).in("mssv", members).order("id").range(0, 499),
+    ]);
+    if (submissions.error || firstPage.error) return { error: submissions.error?.message ?? firstPage.error?.message };
+    const proofs = firstPage.data;
+    for (let offset = 500; proofs.length === offset; offset += 500) {
+      const page = await db.from("proofs").select("id,mssv,category_code,title,status,image,source,points")
+        .eq("semester_id", semester).in("mssv", members).order("id").range(offset, offset + 499);
+      if (page.error) return { error: page.error.message };
+      proofs.push(...page.data);
+    }
+    return { submissions: submissions.data, proofs };
+  }));
+  const failure = results.find((result) => result.error);
+  if (failure) return { error: failure.error };
+  return {
+    data: {
+      students,
+      submissions: results.flatMap((result) => result.submissions ?? []),
+      proofs: results.flatMap((result) => result.proofs ?? []),
+    },
+  };
 }
 
 export async function changeBranchReview(input: {

@@ -1,8 +1,16 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { usePathname } from "next/navigation";
 
 export default function FloatingContact() {
+  const pathname = usePathname();
+  if (pathname === "/admin" || pathname?.startsWith("/admin/")) return null;
+
+  return <PublicContact />;
+}
+
+function PublicContact() {
   const facebookUrl = "https://www.facebook.com/profile.php?id=61559867482732";
   const messengerUrl = "https://m.me/doankhoaktck.ctut";
   const [showTopBtn, setShowTopBtn] = useState(false);

@@ -155,16 +155,16 @@ export default function FacultyMembers() {
 
       {roster && (members.length ? (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-96 text-left text-sm">
+          <table className="staff-responsive-table w-full min-w-96 text-left text-sm">
             <thead className="bg-slate-50 text-xs text-slate-600"><tr>
               <th className="p-2">MSSV</th><th className="p-2">Họ tên</th><th className="p-2">Sổ Đoàn</th><th className="p-2">Thao tác</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
               {members.map((member) => (
                 <tr key={member.mssv}>
-                  <td className="p-2">{member.mssv}</td>
-                  <td className="p-2 font-semibold">{member.full_name}</td>
-                  <td className="p-2">{member.so_doan || "—"}</td>
+                  <td className="p-2" data-label="MSSV">{member.mssv}</td>
+                  <td className="p-2 font-semibold" data-label="Họ tên">{member.full_name}</td>
+                  <td className="p-2" data-label="Sổ Đoàn">{member.so_doan || "—"}</td>
                   <td className="space-x-3 whitespace-nowrap p-2 text-xs font-bold">
                     <button type="button" disabled={busy} onClick={() => edit(member)} className="text-[#007A87]">Sửa</button>
                     <button type="button" disabled={busy} onClick={() => {

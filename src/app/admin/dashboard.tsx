@@ -2,9 +2,11 @@
 
 import { isFacultyOfficerRole } from "@/lib/officer-roles";
 import BranchOfficers from "./BranchOfficers";
+import SemesterManagement from "./SemesterManagement";
+import StaffWorkspace, { WorkspaceIcon, WorkspaceStats, type StaffNavItem } from "./StaffWorkspace";
 import { FacultyReviews } from "./BranchReviews";
-import { closeDrlSemester, createBranch, deleteBranch, deleteBranchMember, listBranchOfficers, renameBranch, replaceBranchMembers, saveDrlSemester, updateBranchMember, upsertBranchMembers } from "./branch-actions";
-import { editorialBranch, facultyBranch, isSpecialStaffGroup, semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
+import { createBranch, deleteBranch, deleteBranchMember, listBranchOfficers, renameBranch, replaceBranchMembers, updateBranchMember, upsertBranchMembers } from "./branch-actions";
+import { editorialBranch, facultyBranch, isSpecialStaffGroup, type DrlSemester } from "@/lib/branch-workflow";
 import { endImageSession } from "@/app/dang-nhap/actions";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
@@ -22,6 +24,8 @@ import { drlFormProofSource } from "@/lib/drl-proof-scores";
 import { DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { uploadMediaFile } from "@/lib/media-storage";
 import { DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT } from "@/lib/intro-content";
+import { createFacultyEvent } from "./event-actions";
+import { branchAttendancePrefix, eventDateTime } from "@/lib/event-attendance";
 
 const EVENT_CRITERIA_OPTIONS = [
   { code: "I.1", label: "I.1 Điểm TB học tập tích lũy thang 4", max: 5 },
@@ -135,7 +139,6 @@ export function AdminDashboard() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"students" | "officers" | "semesters" | "review" | "events" | "posts" | "about" | "banners" | "support" | "media">("students");
 
   const [students, setStudents] = useState<any[]>([]);
@@ -143,7 +146,7 @@ export function AdminDashboard() {
   const [officers, setOfficers] = useState<any[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
-  const [semesters, setSemesters] = useState<any[]>([]);
+  const [semesters, setSemesters] = useState<DrlSemester[]>([]);
   const [supportRequests, setSupportRequests] = useState<SupportRequest[]>([]);
   const [supportFilter, setSupportFilter] = useState<"all" | SupportRequest["status"]>("all");
   const [savingMediaStorage, setSavingMediaStorage] = useState(false);
@@ -184,14 +187,6 @@ export function AdminDashboard() {
   }, [adminNotice]);
 
   // State tài khoản cán bộ
-
-  // State học kỳ
-  const [semId, setSemId] = useState("");
-  const [semTitle, setSemTitle] = useState("");
-  const [semStart, setSemStart] = useState("");
-  const [semEnd, setSemEnd] = useState("");
-  const [closingSemester, setClosingSemester] = useState("");
-  const [semesterNotice, setSemesterNotice] = useState<{ type: "success" | "error"; text: string }>();
 
   // State chấm điểm
   const [savedClasses, setSavedClasses] = useState<string[]>([]);
@@ -682,47 +677,6 @@ export function AdminDashboard() {
     } finally {
       setUploadingBannerFile(false);
       e.target.value = "";
-    }
-  };
-
-  const handleCreateSemester = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!semId.trim() || !semTitle.trim()) return alert("Vui lòng nhập mã và tên học kỳ!");
-
-    const newSem = {
-      id: semId.trim(),
-      title: semTitle.trim(),
-      start_date: semStart || "2026-09-01",
-      end_date: semEnd || "2027-01-01",
-    };
-
-    const { error } = await saveDrlSemester(newSem);
-    if (error) {
-      alert("Lỗi: " + error);
-    } else {
-      alert("Tạo học kỳ thành công!");
-      fetchAllData();
-      setSemId("");
-      setSemTitle("");
-    }
-  };
-
-  const handleCloseSemester = async (id: string, title: string) => {
-    if (closingSemester || !confirm(`Khóa cổng nộp phiếu của "${title}"? Chi đoàn còn 48 giờ để chấm các phiếu đã nộp.`)) return;
-    setSemesterNotice(undefined);
-    setClosingSemester(id);
-    try {
-      const { data, error } = await closeDrlSemester(id);
-      if (!data) {
-        setSemesterNotice({ type: "error", text: error || "Không xác nhận được cổng đã khóa." });
-        return;
-      }
-      setSemesters((rows) => rows.map((row) => row.id === data.id ? { ...row, ...data } : row));
-      setSemesterNotice({ type: "success", text: `Đã khóa cổng nộp phiếu của "${title}".` });
-    } catch (err) {
-      setSemesterNotice({ type: "error", text: err instanceof Error ? err.message : "Không khóa được cổng. Vui lòng thử lại." });
-    } finally {
-      setClosingSemester("");
     }
   };
 
@@ -1246,31 +1200,30 @@ export function AdminDashboard() {
   };
 
   const handleAddEvent = async () => {
+    if (!(eventDateTime(eventDeadline) > eventDateTime(eventTime))) {
+      alert("Giờ kết thúc điểm danh phải sau giờ bắt đầu.");
+      return;
+    }
     const criteriaItem = EVENT_CRITERIA_OPTIONS.find((c) => c.code === eventCategoryCode);
     const descHtml = await publishEditorImages(eventEditorRef.current);
     const coverUrl = await publishImage(eventCoverImage);
     setEventCoverImage(coverUrl);
     releasePreview(eventCoverImage);
 
-    const newEvent = {
-      id: "ev-" + Date.now().toString(),
+    const { error } = await createFacultyEvent({
       title: eventTitle,
       category: eventCategory,
-      category_code: eventCategoryCode,
-      category_label: criteriaItem?.label || eventCategoryCode,
+      categoryCode: eventCategoryCode,
+      categoryLabel: criteriaItem?.label,
       points: Number(eventPoints),
-      time: eventTime || "07:30 - Ngày 30/08/2026",
+      start: eventTime,
       location: eventLocation,
-      deadline: eventDeadline || "23:59 - Ngày 29/08/2026",
+      end: eventDeadline,
       description: packEventDescription(coverUrl, descHtml, eventDesc),
-      lat: 10.0469,
-      lng: 105.7681,
-      gps_radius: "200",
-    };
-
-    const { error } = await supabase.from("events").insert([newEvent]);
+      useCampusGps: true,
+    });
     if (error) {
-      alert("Lỗi: " + error.message);
+      alert("Lỗi: " + error);
     } else {
       alert("Đăng sự kiện thành công.");
       fetchAllData();
@@ -1386,230 +1339,83 @@ export function AdminDashboard() {
 
   if (!currentUser) return null;
 
+  const isEditor = currentUser.role === "content_editor";
+  const isSuperAdmin = currentUser.role === "super_admin";
+  const workspaceGroups: { label: string; items: StaffNavItem<typeof activeTab>[] }[] = [
+    ...(!isEditor ? [
+      { label: "Đoàn viên & ĐRL", items: [
+        { id: "students", label: "Quản lý chi đoàn", icon: "users" },
+        ...(isSuperAdmin ? [{ id: "officers", label: "Cán bộ chi đoàn", icon: "shield" } as const] : []),
+        { id: "semesters", label: "Học kỳ rèn luyện", icon: "calendar" },
+        { id: "review", label: "Duyệt điểm rèn luyện", icon: "check" },
+      ] },
+      { label: "Hoạt động", items: [
+        { id: "events", label: "Sự kiện & Điểm danh", icon: "calendar", count: events.length },
+        { id: "support", label: "Hỗ trợ sinh viên", icon: "chat", count: supportRequests.filter((request) => request.status === "new").length },
+      ] },
+    ] satisfies { label: string; items: StaffNavItem<typeof activeTab>[] }[] : []),
+    { label: "Nội dung website", items: [
+      { id: "posts", label: "Bài viết & Chuyên mục", icon: "file", count: posts.length },
+      { id: "banners", label: "Banner", icon: "image", count: banners.length },
+      ...(!isEditor ? [{ id: "about", label: "Giới thiệu", icon: "info" } as const] : []),
+      ...(isSuperAdmin ? [{ id: "media", label: "Thư viện media", icon: "image" } as const] : []),
+    ] },
+  ];
+
   return (
-    <main className="min-h-screen bg-slate-100 py-3 sm:py-6 px-2 sm:px-4 lg:px-6 font-sans antialiased text-slate-800">
-      <div className="max-w-[1480px] mx-auto">
-
-        {/* HEADER TỐI GIẢN */}
-        <div className="bg-white px-3.5 py-2.5 sm:px-5 sm:py-3.5 rounded-2xl shadow-xs border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 mb-4">
-          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 w-full sm:w-auto sm:flex-1">
-            {/* NÚT 3 GẠCH MỞ/THU MENU DỌC TRÊN MOBILE */}
-            <button
-              type="button"
-              aria-label={isMobileNavOpen ? "Thu gọn menu quản trị" : "Mở menu quản trị"}
-              aria-expanded={isMobileNavOpen}
-              onClick={() => setIsMobileNavOpen((prev) => !prev)}
-              className="lg:hidden flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#004A52] flex-shrink-0 transition cursor-pointer"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                {isMobileNavOpen ? (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M6 18L18 6M6 6l12 12" />
-                ) : (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M4 6h16M4 12h16M4 18h16" />
-                )}
-              </svg>
-            </button>
-            <Link href="/" className="min-w-0 flex-1 sm:flex-initial">
-              <img
-                src={siteImages.logo}
-                alt="Logo Đoàn Khoa"
-                className="h-7 sm:h-10 w-auto max-w-full object-contain object-left cursor-pointer"
-              />
-            </Link>
-            <div className="hidden sm:block border-l border-slate-200 pl-3 min-w-0">
-              <h1 className="text-base font-extrabold text-[#004A52] tracking-tight truncate">
-                QUẢN TRỊ HỆ THỐNG
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">
-                <span className="font-semibold text-slate-700">
-                  {currentUser?.fullName?.replace(/\s*\([^)]*\)/g, "").trim() || "Ban Chấp hành Đoàn Khoa"}
-                </span>
-                <span className="mx-1 text-slate-300">•</span>
-                <span className="text-[#007A87] font-medium">
-                  {currentUser?.role === "super_admin" ? "Admin Tối Cao" : "Cán bộ Chi đoàn"}
-                </span>
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto pt-2 border-t border-slate-100 sm:border-0 sm:pt-0 flex-shrink-0 whitespace-nowrap">
-            <span className="sm:hidden text-[11px] font-bold text-[#004A52] truncate">
-              Quản trị • {currentUser?.role === "super_admin" ? "Admin Tối Cao" : "Cán bộ Chi đoàn"}
-            </span>
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <Link
-                href="/"
-                className="text-xs font-bold text-slate-600 hover:text-[#007A87] px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl hover:bg-slate-50 border border-slate-200 transition whitespace-nowrap"
-              >
-                Về trang chủ
-              </Link>
-              <button
-                onClick={() => {
-                  // Xóa phiên local trước để nút đăng xuất không bị kẹt khi server lỗi.
-                  localStorage.removeItem("ctut_current_user");
-                  sessionStorage.removeItem("ctut_current_user");
-                  router.replace("/dang-nhap");
-                  void Promise.allSettled([endImageSession(), supabase.auth.signOut({ scope: "local" })]);
-                }}
-                className="bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl border border-red-100 transition cursor-pointer whitespace-nowrap"
-              >
-                Đăng xuất
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="lg:grid lg:grid-cols-[190px_minmax(0,1fr)] lg:items-start lg:gap-4">
-        {/* BACKDROP MENU DỌC TRÊN MOBILE */}
-        {isMobileNavOpen && (
-          <div
-            onClick={() => setIsMobileNavOpen(false)}
-            className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] lg:hidden"
-          />
-        )}
-
-        {/* MENU DỌC: Ngăn kéo dọc bên trái trên mobile (nút 3 gạch), sidebar gọn cố định trên PC */}
-        <nav data-content-editor={currentUser?.role === "content_editor" ? "true" : "false"}
-          inert={savingContent}
-          aria-label="Menu quản trị"
-          className={`${
-            isMobileNavOpen
-              ? "fixed inset-y-0 left-0 z-50 flex w-64 bg-white p-4 shadow-2xl overflow-y-auto"
-              : "hidden"
-          } lg:static lg:z-20 lg:flex lg:w-auto lg:rounded-2xl lg:border lg:border-slate-200 lg:bg-white lg:p-2 lg:shadow-sm lg:sticky lg:top-3 flex-col gap-1`}
-        >
-          <div className="lg:hidden flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100">
-          <style>{`[data-content-editor="true"] > button:not([data-editor-visible]) { display: none; }`}</style>
-            <span className="text-xs font-black text-[#004A52] uppercase">Menu quản trị</span>
-            <button
-              type="button"
-              onClick={() => setIsMobileNavOpen(false)}
-              className="w-7 h-7 rounded-lg bg-slate-100 text-slate-600 font-bold text-sm flex items-center justify-center"
-            >
-              ×
-            </button>
-          </div>
-          <button
-            onClick={() => { setSelectedBranch(""); setActiveTab("students"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "students" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Quản lý chi đoàn
-          </button>
-
-          <button
-            onClick={() => { setActiveTab("about"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "about" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Quản lý Giới thiệu
-          </button>
-
-          {currentUser?.role === "super_admin" && (
-            <button
-              onClick={() => { setSelectedBranch(""); setActiveTab("officers"); setIsMobileNavOpen(false); }}
-              className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-                activeTab === "officers" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              Cán bộ chi đoàn
-            </button>
-          )}
-
-          {currentUser?.role === "super_admin" && (
-            <button
-              onClick={() => { setActiveTab("media"); setIsMobileNavOpen(false); }}
-              className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-                activeTab === "media" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              Media
-            </button>
-          )}
-
-          <button
-            onClick={() => { setActiveTab("semesters"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "semesters" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Quản lý Học kỳ ĐRL
-          </button>
-
-          <button
-            onClick={() => { setActiveTab("review"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "review" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            BTV Đoàn khoa · Duyệt ĐRL
-          </button>
-
-          <button
-            onClick={() => { setActiveTab("events"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "events" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Sự kiện & Điểm danh ({events.length})
-          </button>
-
-          <button data-editor-visible="posts"
-            onClick={() => { setActiveTab("posts"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "posts" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Bài viết & Chuyên mục ({posts.length})
-          </button>
-
-          <button
-            onClick={() => { setActiveTab("support"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "support" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Hỗ trợ sinh viên ({supportRequests.filter((request) => request.status === "new").length})
-          </button>
-
-          <button data-editor-visible="banners"
-            onClick={() => { setActiveTab("banners"); setIsMobileNavOpen(false); }}
-            className={`w-full px-2.5 py-2 rounded-xl font-bold text-[11px] text-left transition cursor-pointer ${
-              activeTab === "banners" ? "bg-[#EE6425] text-white shadow-xs" : "text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Quản lý Banner ({banners.length})
-          </button>
-        </nav>
-
-        <section className="min-w-0">
-
+    <StaffWorkspace
+      role={isEditor ? "Ban biên tập" : "Quản trị hệ thống"}
+      account={currentUser.fullName?.replace(/\s*\([^)]*\)/g, "").trim() || "Ban Chấp hành Đoàn Khoa"}
+      subtitle={selectedBranch && (activeTab === "students" || activeTab === "officers") ? selectedBranch : undefined}
+      active={activeTab}
+      groups={workspaceGroups}
+      disabled={savingContent}
+      onSelect={(next) => {
+        if (next === "students" || next === "officers") setSelectedBranch("");
+        setActiveTab(next);
+      }}
+      onLogout={() => {
+        localStorage.removeItem("ctut_current_user");
+        sessionStorage.removeItem("ctut_current_user");
+        router.replace("/dang-nhap");
+        void Promise.allSettled([endImageSession(), supabase.auth.signOut({ scope: "local" })]);
+      }}
+    >
+      {activeTab === "students" && !selectedBranch && !isEditor && (
+        <WorkspaceStats items={[
+          { label: "Chi đoàn", value: classNames.length, icon: "shield" },
+          { label: "Đoàn viên", value: students.length, icon: "users", tone: "neutral" },
+          { label: "Học kỳ ĐRL", value: semesters.length, icon: "calendar", tone: "amber" },
+        ]} />
+      )}
         {(activeTab === "students" || activeTab === "officers") && !selectedBranch && (
           <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
-            <h2 className="font-bold text-[#004A52]">Chọn chi đoàn</h2>
+            <h2 className="text-lg font-bold text-[#004A52]">Danh sách chi đoàn</h2>
             {currentUser?.role === "super_admin" && (
               <form onSubmit={addClass} className="flex flex-wrap gap-2">
                 <input aria-label="Tên chi đoàn" required value={newClass} onChange={(e) => setNewClass(e.target.value)} placeholder="Tên chi đoàn mới" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
                 <button disabled={addingClass || Boolean(deletingBranch) || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{addingClass ? "Đang thêm..." : "Thêm chi đoàn"}</button>
               </form>
             )}
-            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
               {classNames.map((name) => (
-                <div key={name} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div key={name} className="staff-directory-card">
                   <button type="button" onClick={() => {
                     setSelectedBranch(name);
                     setStudentClassFilter(name);
                     setEnrollmentClass(name);
                     setStudentSearch("");
                     setStudentDrlFilter("Tất cả");
-                  }} className="flex-1 text-left text-sm font-bold text-[#004A52]">
-                    {name}
-                    <span className="ml-2 text-xs font-normal text-slate-500">{students.filter((student) => student.student_class?.trim() === name).length} đoàn viên</span>
+                  }} className="staff-directory-link">
+                    <span className="staff-stat-icon"><WorkspaceIcon name="users" /></span>
+                    <span className="min-w-0 flex-1">
+                      <strong className="block text-sm">{name}</strong>
+                      <span className="mt-1 block text-xs text-slate-600">{students.filter((student) => student.student_class?.trim() === name).length} đoàn viên</span>
+                    </span>
+                    <WorkspaceIcon name="arrow" className="h-4 w-4" />
                   </button>
                   {currentUser?.role === "super_admin" && (
-                    <div className="flex shrink-0 gap-3 text-xs font-bold">
+                    <div className="staff-directory-actions">
                       {activeTab === "students" && <button type="button" disabled={Boolean(deletingBranch)} onClick={() => handleRenameClass(name)} className="text-[#007A87] disabled:opacity-50">Sửa tên</button>}
                       <button type="button" aria-label={`Xóa chi đoàn ${name}`} disabled={addingClass || Boolean(deletingBranch)} onClick={() => handleDeleteBranch(name)} className="text-red-700 disabled:opacity-50">
                         {deletingBranch === name ? "Đang xóa..." : "Xóa"}
@@ -1638,7 +1444,7 @@ export function AdminDashboard() {
         )}
 
         {activeTab === "students" && selectedBranch && (
-          <div className="grid grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)] gap-4 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-[270px_minmax(0,1fr)] gap-4 items-start">
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
               <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 gap-2">
                 <h3 className="text-xs font-bold text-[#004A52]">Thêm đoàn viên</h3>
@@ -2298,90 +2104,20 @@ export function AdminDashboard() {
           <BranchOfficers key={selectedBranch} branch={selectedBranch} administrator />
         )}
 
-        {/* TAB 4: HỌC KỲ */}
-        {activeTab === "semesters" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <h2 className="text-base font-bold text-[#004A52]">Mở đợt / Học kỳ đánh giá mới</h2>
-              <form onSubmit={handleCreateSemester} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Mã học kỳ (ID) *</label>
-                  <input type="text" required value={semId} onChange={(e) => setSemId(e.target.value)} placeholder="VD: hk1_2026_2027" className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono outline-none focus:border-[#004A52]" />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Tên hiển thị học kỳ *</label>
-                  <input type="text" required value={semTitle} onChange={(e) => setSemTitle(e.target.value)} placeholder="VD: Học kỳ 1 (Năm học 2026 - 2027)" className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#004A52]" />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Ngày bắt đầu</label>
-                    <input type="date" value={semStart} onChange={(e) => setSemStart(e.target.value)} className="w-full border border-slate-300 rounded-xl px-2 py-2 text-xs outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Ngày kết thúc (Đóng cổng)</label>
-                    <input type="date" value={semEnd} onChange={(e) => setSemEnd(e.target.value)} className="w-full border border-slate-300 rounded-xl px-2 py-2 text-xs outline-none" />
-                  </div>
-                </div>
-                <button type="submit" className="w-full bg-[#004A52] hover:bg-[#00343a] text-white font-bold py-2.5 rounded-xl transition text-xs uppercase shadow">
-                  Tạo học kỳ mới
-                </button>
-              </form>
-            </div>
-
-            <div className="lg:col-span-7 bg-white p-3.5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm">
-              <h2 className="text-base font-bold text-[#004A52] mb-4">Danh sách các học kỳ ({semesters.length})</h2>
-              <p className="text-xs text-slate-600">Khóa cổng theo từng học kỳ.</p>
-              {semesterNotice && (
-                <p role={semesterNotice.type === "error" ? "alert" : "status"} className={`text-xs font-semibold ${semesterNotice.type === "error" ? "text-red-700" : "text-teal-700"}`}>
-                  {semesterNotice.text}
-                </p>
-              )}
-              {semesters.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4">Chưa có học kỳ nào.</p>
-              ) : (
-                <div className="overflow-x-auto -mx-3.5 px-3.5 sm:mx-0 sm:px-0">
-                  <table className="w-full text-left text-xs min-w-[480px]">
-                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                      <tr>
-                        <th className="p-2.5">Tên học kỳ</th>
-                        <th className="p-2.5">Thời gian</th>
-                        <th className="p-2.5 text-center">Trạng thái cổng</th>
-                        <th className="p-2.5 text-center">Hành động</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {semesters.map((s) => {
-                        const now = Date.now();
-                        const locked = !s.is_active || Boolean(s.closed_at) || now >= semesterCloseTime(s);
-                        const scheduled = !locked && now < semesterBoundary(s.start_date);
-                        return (
-                          <tr key={s.id} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-bold text-slate-800">{s.title}</td>
-                            <td className="p-2.5 text-slate-500 font-mono text-[11px]">{s.start_date} đến {s.end_date}</td>
-                            <td className="p-2.5 text-center">
-                              <span className={`px-2.5 py-1 rounded-full font-bold text-[10px] ${locked ? "bg-red-100 text-red-700" : scheduled ? "bg-amber-100 text-amber-800" : "bg-green-100 text-green-700"}`}>
-                                {locked ? "ĐÃ KHÓA" : scheduled ? "CHƯA ĐẾN NGÀY MỞ" : "ĐANG MỞ"}
-                              </span>
-                            </td>
-                            <td className="p-2.5 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleCloseSemester(s.id, s.title)}
-                                disabled={locked || Boolean(closingSemester)}
-                                className="rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-red-700 disabled:bg-slate-100 disabled:text-slate-600"
-                              >
-                                {closingSemester === s.id ? "Đang khóa..." : locked ? "Đã khóa" : "Khóa cổng"}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
+        {activeTab === "semesters" && currentUser.role === "super_admin" && (
+          <SemesterManagement
+            semesters={semesters}
+            onSave={(semester) => {
+              setSemesters((rows) => rows.some((row) => row.id === semester.id)
+                ? rows.map((row) => row.id === semester.id ? semester : row) : [semester, ...rows]);
+              setReviewSemester((current) => current || semester.id);
+            }}
+            onRemove={(id) => {
+              const next = semesters.filter((row) => row.id !== id);
+              setSemesters(next);
+              setReviewSemester((current) => current === id ? next[0]?.id || "" : current);
+            }}
+          />
         )}
 
         {/* TAB 5: DUYỆT ĐRL */}
@@ -2692,8 +2428,12 @@ export function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Thời gian *</label>
-                  <input type="text" required value={eventTime} onChange={(e) => setEventTime(e.target.value)} placeholder="07:30 - Ngày 30/08/2026" className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs outline-none" />
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Bắt đầu sự kiện · Giờ Việt Nam</label>
+                  <input type="datetime-local" required value={eventTime} onChange={(e) => setEventTime(e.target.value)} className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs outline-none" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Kết thúc điểm danh · Giờ Việt Nam</label>
+                  <input type="datetime-local" required min={eventTime || undefined} value={eventDeadline} onChange={(e) => setEventDeadline(e.target.value)} className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs outline-none" />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Địa điểm *</label>
@@ -2727,7 +2467,10 @@ export function AdminDashboard() {
                             <h3 className="text-sm font-bold text-slate-800 mt-1">{ev.title}</h3>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {!String(ev.category ?? "").startsWith(branchAttendancePrefix) && (
+                            <Link href={`/admin/su-kien?event=${encodeURIComponent(ev.id)}`} className="rounded-xl border border-teal-200 px-3 py-1.5 text-xs font-bold text-[#007A87]">Thống kê / Excel</Link>
+                          )}
                           <button onClick={async () => {
                             try {
                               const result = await getEventQr(String(ev.id));
@@ -3349,11 +3092,6 @@ export function AdminDashboard() {
           </div>
         )}
 
-        </section>
-        </div>
-
-      </div>
-
       {adminNotice && (
         <div
           role="status"
@@ -3407,6 +3145,6 @@ export function AdminDashboard() {
           </div>
         </div>
       )}
-    </main>
+    </StaffWorkspace>
   );
 }
