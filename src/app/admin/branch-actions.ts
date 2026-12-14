@@ -2,7 +2,8 @@
 
 import { currentStaff, staffDatabase } from "@/lib/staff-session";
 import { branchRanks, isSpecialStaffGroup, manageableBranchRanks, semesterBoundary, type BranchRank, type BranchSubmittedScore, type DrlSemester } from "@/lib/branch-workflow";
-import { DRL_SECTIONS_FULL, getDrlTotalScore } from "@/lib/drl-criteria";
+import { DRL_SECTIONS_FULL, getDrlBranchScores, getDrlTotalScore } from "@/lib/drl-criteria";
+import { getDRLScoreSummary, readDrlScore } from "@/lib/drl-status";
 import { generateCtuetEmail } from "@/lib/student-email";
 import { canApproveFacultyDrl, canRevokeFacultyBoard, OFFICER_SENTINELS } from "@/lib/officer-roles";
 
@@ -189,7 +190,8 @@ export async function getBranchReviews(semester: string) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
   if (!user) return { error: "Vui lòng đăng nhập lại bằng tài khoản cán bộ." };
-  const reviews = staffDatabase().from("drl_branch_reviews");
+  const db = staffDatabase();
+  const reviews = db.from("drl_branch_reviews");
   if (user.role === "branch_admin") {
     const { data, error } = await reviews.select("branch_class,sent_at,sent_by,approved_at,approved_mssvs")
       .eq("semester_id", semester).eq("branch_class", user.studentClass);
@@ -197,7 +199,41 @@ export async function getBranchReviews(semester: string) {
   }
   const { data, error } = await reviews.select("branch_class,sent_at,sent_by,approved_at,approved_mssvs,scores")
     .eq("semester_id", semester).order("branch_class");
-  return error ? { error: error.message } : { data };
+  if (error) return { error: error.message };
+  try {
+    const official = await publishedScores(db, semester, data.flatMap((row) =>
+      row.approved_at ? (row.scores as BranchSubmittedScore[]).map((entry) => entry.mssv) : row.approved_mssvs ?? [],
+    ));
+    return {
+      data: data.map((row) => ({
+        ...row,
+        published_scores: Object.fromEntries((row.scores as BranchSubmittedScore[]).flatMap(({ mssv }) =>
+          official.has(mssv) ? [[mssv, official.get(mssv)!]] : [],
+        )),
+      })),
+    };
+  } catch {
+    return { error: "Không tải được điểm chính thức từ bảng điểm ĐRL." };
+  }
+}
+
+async function reviewScoreRows(db: ReturnType<typeof staffDatabase>, semester: string, mssvs: string[]) {
+  const unique = [...new Set(mssvs)];
+  const groups = [];
+  for (let offset = 0; offset < unique.length; offset += 60) groups.push(unique.slice(offset, offset + 60));
+  const results = await Promise.all(groups.map((group) => db.from("drl_submissions")
+    .select("mssv,status,submitted_at,self_score,branch_score,final_score").eq("semester_id", semester).in("mssv", group)));
+  return results.flatMap(({ data, error }) => {
+    if (error) throw new Error(error.message);
+    return data;
+  });
+}
+
+async function publishedScores(db: ReturnType<typeof staffDatabase>, semester: string, mssvs: string[]) {
+  return new Map((await reviewScoreRows(db, semester, mssvs)).flatMap((row) => {
+    const score = getDRLScoreSummary(row).finalScore;
+    return score !== null ? [[row.mssv, score] as const] : [];
+  }));
 }
 
 export async function getFacultySubmission(semester: string, branch: string, mssv: string) {
@@ -216,13 +252,16 @@ export async function getFacultySubmission(semester: string, branch: string, mss
   const score = (review?.scores as BranchSubmittedScore[] | undefined)?.find((entry) => entry.mssv === mssv);
   if (!review || !score) return { error: "Đoàn viên không có trong bảng điểm đã gửi của chi đoàn này." };
   const approved = Boolean(review.approved_at || review.approved_mssvs?.includes(mssv));
+  const loadSubmission = () => db.from("drl_submissions").select("scores_detail,proofs_detail,status,self_score,branch_score,final_score,submitted_at")
+    .eq("semester_id", semester).eq("mssv", mssv).maybeSingle();
   if (score.submitted === false) {
-    return { data: { score, approved, submission: null, proofs: [] } };
+    const submission = await loadSubmission();
+    if (submission.error) return { error: "Không tải được điểm chính thức của đoàn viên." };
+    return { data: { score, approved, submission: submission.data, proofs: [] } };
   }
 
   const [submission, proofs] = await Promise.all([
-    db.from("drl_submissions").select("scores_detail,proofs_detail")
-      .eq("semester_id", semester).eq("mssv", mssv).maybeSingle(),
+    loadSubmission(),
     db.from("proofs").select("id,title,category_code,points,status,image,source")
       .eq("semester_id", semester).eq("mssv", mssv)
       .lte("created_at", review.sent_at).order("created_at", { ascending: false }),
@@ -236,11 +275,17 @@ export async function getApprovedBranchScores(semester: string) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
   if (user?.role !== "branch_admin") return { error: "Vui lòng đăng nhập lại bằng tài khoản chi đoàn." };
-  const { data, error } = await staffDatabase().from("drl_branch_reviews")
+  const db = staffDatabase();
+  const { data, error } = await db.from("drl_branch_reviews")
     .select("branch_class,sent_at,sent_by,approved_at,scores").eq("semester_id", semester)
     .eq("branch_class", user.studentClass).not("approved_at", "is", null).maybeSingle();
   if (error || !data) return { error: error?.message || "BTV Đoàn khoa chưa duyệt bảng điểm." };
-  return { data };
+  try {
+    const official = await publishedScores(db, semester, (data.scores as BranchSubmittedScore[]).map(({ mssv }) => mssv));
+    return { data: { ...data, published_scores: Object.fromEntries(official) } };
+  } catch {
+    return { error: "Không tải được điểm chính thức từ bảng điểm ĐRL." };
+  }
 }
 
 export async function getBranchCriterionReview(semester: string) {
@@ -262,7 +307,7 @@ export async function getBranchCriterionReview(semester: string) {
   const results = await Promise.all(groups.map(async (members) => {
     const [submissions, firstPage] = await Promise.all([
       db.from("drl_submissions")
-        .select("mssv,semester_id,status,self_score,final_score,branch_score,scores_detail,branch_scores_detail,proofs_detail,submission_revision")
+        .select("mssv,semester_id,status,submitted_at,self_score,final_score,branch_score,scores_detail,branch_scores_detail,proofs_detail,submission_revision")
         .eq("semester_id", semester).in("mssv", members),
       db.from("proofs").select("id,mssv,category_code,title,status,image,source,points")
         .eq("semester_id", semester).in("mssv", members).order("id").range(0, 499),
@@ -306,26 +351,81 @@ export async function changeBranchReview(input: {
     DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [item.id, 0]))
   ) : {};
   let score = 0;
+  const db = staffDatabase();
   if (input.action === "grade") {
     if (input.submissionRevision === undefined || !Number.isSafeInteger(input.submissionRevision)) {
       return { error: "Không xác định được phiên bản phiếu. Hãy mở lại phiếu trước khi lưu." };
     }
-    details._submission_revision = input.submissionRevision;
+    const { data: student, error: studentError } = await db.from("students").select("student_class")
+      .eq("mssv", input.mssv!).maybeSingle();
+    if (studentError || student?.student_class?.trim() !== user.studentClass) {
+      return { error: "Không tải được đoàn viên trong chi đoàn bạn phụ trách." };
+    }
+    const { data: submission, error } = await db.from("drl_submissions").select("scores_detail,status,final_score")
+      .eq("mssv", input.mssv!).eq("semester_id", input.semester).eq("submission_revision", input.submissionRevision).maybeSingle();
+    if (error || !submission) return { error: "Phiếu đã thay đổi hoặc không tải được. Hãy mở lại phiếu trước khi chấm." };
+    if (submission.status === "Đã nộp" && submission.final_score !== null) {
+      return { error: "Phiếu đang ở trạng thái đã nộp nhưng còn điểm chính thức cũ. Cần đối chiếu dữ liệu trước khi chấm lại." };
+    }
     for (const section of DRL_SECTIONS_FULL) {
       for (const item of section.items) {
-        const value = item.fixedScore ?? input.scores?.[item.id] ?? 0;
+        if (item.fixedScore !== undefined) continue;
+        const value = input.scores?.[item.id] ?? 0;
         if (!Number.isFinite(value) || value < 0) return { error: "Điểm tiêu chí không hợp lệ." };
-        details[item.id] = value;
       }
     }
+    Object.assign(details, getDrlBranchScores(input.scores, submission.scores_detail));
     score = getDrlTotalScore(details);
+    details._submission_revision = input.submissionRevision;
+  } else {
+    try {
+      const mismatch = input.action === "send" && user.role === "branch_admin"
+        ? await findSendScoreMismatch(db, input.semester, user.studentClass)
+        : await findApprovalScoreMismatch(db, input.semester, input.branch!, input.action === "approve_student" ? input.mssv : undefined);
+      if (mismatch) {
+        return { error: `Điểm của đoàn viên ${mismatch} chưa khớp giữa các bước. Cần đối chiếu phiếu trước khi gửi hoặc công bố.` };
+      }
+    } catch {
+      return { error: "Không đối chiếu được điểm hiện tại. Vui lòng thử lại trước khi gửi hoặc duyệt." };
+    }
   }
-  const { error } = await staffDatabase().rpc("drl_branch_transition", {
+  const { error } = await db.rpc("drl_branch_transition", {
     p_semester: input.semester, p_class: facultyApproval ? input.branch : user.role === "branch_admin" ? user.studentClass : "",
     p_actor: user.username, p_action: input.action, p_mssv: input.mssv,
     p_score: score, p_details: details,
   });
   return error ? { error: error.message } : { error: undefined };
+}
+
+async function findSendScoreMismatch(db: ReturnType<typeof staffDatabase>, semester: string, branch: string) {
+  const result = await db.from("students").select("mssv").eq("student_class", branch);
+  if (result.error) throw new Error(result.error.message);
+  return (await reviewScoreRows(db, semester, result.data.map((student) => student.mssv))).find((row) =>
+    row.status === "Đã nộp" && row.final_score !== null && readDrlScore(row.final_score) !== readDrlScore(row.branch_score),
+  )?.mssv;
+}
+
+async function findApprovalScoreMismatch(db: ReturnType<typeof staffDatabase>, semester: string, branch: string, mssv?: string) {
+  const { data, error } = await db.from("drl_branch_reviews").select("scores,approved_at,approved_mssvs")
+    .eq("semester_id", semester).eq("branch_class", branch).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data || data.approved_at) return;
+  const approved = new Set<string>(data.approved_mssvs ?? []);
+  const candidates = (data.scores as BranchSubmittedScore[]).filter((entry) =>
+    !approved.has(entry.mssv) && (!mssv || entry.mssv === mssv),
+  );
+  const rows = new Map((await reviewScoreRows(db, semester, candidates.map((entry) => entry.mssv)))
+    .map((row) => [row.mssv, row]));
+  return candidates.find((entry) => {
+    const sent = readDrlScore(entry.score);
+    if (sent === null) return true;
+    const row = rows.get(entry.mssv);
+    if (!row) return false;
+    const { branchScore, finalScore } = getDRLScoreSummary(row);
+    return (branchScore !== null && sent !== branchScore) ||
+      (finalScore !== null && sent !== finalScore) ||
+      (row.status === "Đã nộp" && row.final_score !== null && branchScore === null);
+  })?.mssv;
 }
 
 export async function updateBranchProof(input: { id: string; semester: string; mssv: string; approved: boolean | null }) {

@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { getDRLStatus } from "@/components/DRLStatusBadge";
 import { ProofLinks } from "@/components/ProofLinks";
-import { criterionCode, DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlTotalScore } from "@/lib/drl-criteria";
+import { criterionCode, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlTotalScore } from "@/lib/drl-criteria";
+import { readDrlScore } from "@/lib/drl-status";
 import { getProofCriterionId } from "@/lib/drl-proof-scores";
 import { changeBranchReview, getBranchCriterionReview } from "../branch-actions";
 
@@ -100,7 +101,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
             return { student, error: "Điểm mục đang chỉnh đã được cập nhật. Vui lòng tải lại và kiểm tra." };
           }
           try {
-            const scores = { ...currentScores, ...changes, ...DRL_FIXED_SCORES };
+            const scores = getDrlBranchScores({ ...currentScores, ...changes }, current.scores_detail);
             const result = await changeBranchReview({
               action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores,
             });
@@ -171,9 +172,11 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
               const status = getDRLStatus(submission);
               const selfScore = status === "Chưa nộp" ? 0 : Number(submission?.scores_detail?.[item.id]) || 0;
               const editedScore = edits[student.mssv]?.[item.id];
-              const grade = status === "Chưa nộp" ? 0 : editedScore
-                ?? (canGrade && status === "Đã nộp" ? item.fixedScore : undefined)
-                ?? Number(submission?.branch_scores_detail?.[item.id] ?? selfScore);
+              const storedGrade = readDrlScore(submission?.branch_scores_detail?.[item.id]);
+              const editable = canGrade && status === "Đã nộp";
+              const grade = status === "Chưa nộp" ? 0 : editable
+                ? editedScore ?? (item.fixedScore === undefined ? storedGrade ?? selfScore : selfScore)
+                : storedGrade;
               const rowKey = JSON.stringify([student.mssv, item.id]);
               const decision = decisions[rowKey];
               const proofs = evidence.get(rowKey) ?? [];
@@ -182,7 +185,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
             });
             const scoredCount = rows.filter((row) => row.selfScore > 0).length;
             const visibleRows = showAll ? rows : rows.filter((row) =>
-              row.selfScore > 0 || row.grade > 0 || row.editedScore !== undefined || row.decision || row.links || row.proofs.length,
+              row.selfScore > 0 || (row.grade ?? 0) > 0 || row.editedScore !== undefined || row.decision || row.links || row.proofs.length,
             );
             return (
               <details key={item.id} open={openItem === item.id} className="staff-disclosure rounded-xl border border-slate-200">
@@ -209,7 +212,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                     {!visibleRows.length && <p className="py-2 text-sm text-slate-600">Chưa có điểm hoặc minh chứng ở mục này.</p>}
                     <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg">
                       {visibleRows.map(({ student, status, selfScore, grade, proofs, links, rowKey, decision }) => (
-                        <li key={student.mssv} className={`grid gap-2 px-3 py-2 sm:grid-cols-[minmax(8rem,1fr)_minmax(8rem,1fr)_auto] sm:items-start ${selfScore > 0 || grade > 0 ? "bg-emerald-50" : "bg-slate-50"}`}>
+                        <li key={student.mssv} className={`grid gap-2 px-3 py-2 sm:grid-cols-[minmax(8rem,1fr)_minmax(8rem,1fr)_auto] sm:items-start ${selfScore > 0 || (grade ?? 0) > 0 ? "bg-emerald-50" : "bg-slate-50"}`}>
                           <div>
                             <p className="text-sm font-bold text-slate-800">{student.full_name}</p>
                             <p className="text-xs text-slate-600">{student.mssv}{status === "Chưa nộp" && " · Chưa nộp phiếu"}</p>
@@ -221,14 +224,14 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
                             <span>Tự chấm <strong>{selfScore} đ</strong></span>
                             {item.fixedScore !== undefined || status !== "Đã nộp" || !canGrade
-                              ? <span>Chi đoàn <strong>{grade} đ</strong></span>
+                              ? <span>Chi đoàn <strong>{grade === null ? "—" : `${grade} đ`}</strong></span>
                               : <div className="flex flex-wrap items-center gap-1.5">
                                 <label className="flex items-center gap-1 font-semibold">
                                   Chi đoàn
                                   <input
                                   type="number" min="0" step="any" inputMode="decimal"
                                   aria-label={`Điểm ${criterionCode(item.id)} của ${student.full_name} (${student.mssv})`}
-                                  disabled={saving} value={grade}
+                                  disabled={saving} value={grade ?? 0}
                                   onChange={(event) => {
                                     const number = event.target.value === "" ? 0 : event.target.valueAsNumber;
                                     if (!Number.isFinite(number) || number < 0) return;
@@ -247,7 +250,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                                 <button
                                   type="button" disabled={saving} aria-pressed={decision?.approved === true}
                                   onClick={() => {
-                                    const score = decision?.approved === false ? decision.previousScore : grade;
+                                    const score = decision?.approved === false ? decision.previousScore : grade ?? 0;
                                     setDecisions((previous) => ({ ...previous, [rowKey]: { approved: true, previousScore: score } }));
                                     editScore(student.mssv, item.id, score);
                                   }}
@@ -256,7 +259,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                                 <button
                                   type="button" disabled={saving} aria-pressed={decision?.approved === false}
                                   onClick={() => {
-                                    const previousScore = decision?.approved === false ? decision.previousScore : grade;
+                                    const previousScore = decision?.approved === false ? decision.previousScore : grade ?? 0;
                                     setDecisions((previous) => ({ ...previous, [rowKey]: { approved: false, previousScore } }));
                                     editScore(student.mssv, item.id, 0);
                                   }}

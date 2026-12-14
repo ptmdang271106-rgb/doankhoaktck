@@ -12,8 +12,20 @@ import FacultySubmissionDialog from "./FacultySubmissionDialog";
 import StaffWorkspace, { WorkspaceStats } from "./StaffWorkspace";
 import { facultyNavigation, type FacultySection } from "./faculty-navigation";
 import type { BranchSubmittedScore as Score } from "@/lib/branch-workflow";
+import { criterionCode, DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
 
 type Review = NonNullable<Awaited<ReturnType<typeof getBranchReviews>>["data"]>[number];
+const exportedCriteria = DRL_SECTIONS_FULL.flatMap((section) => section.items);
+
+function exportedBranchDetails(details: Score["details"]) {
+  return Object.fromEntries(exportedCriteria.map((item) => [
+    `Chi đoàn ${criterionCode(item.id)}`, details?.[item.id] ?? "",
+  ]));
+}
+
+function publishedScoreFor(review: Review, mssv: string) {
+  return "published_scores" in review ? review.published_scores[mssv] ?? null : null;
+}
 
 export async function approvedScoreFile(semester: string) {
   const { data: review, error } = await getApprovedBranchScores(semester);
@@ -22,7 +34,9 @@ export async function approvedScoreFile(semester: string) {
   const rows = (review.scores as Score[]).map((score) => ({
     "MSSV": score.mssv, "Họ tên": score.name, "Chi đoàn": review.branch_class,
     "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
-    "Điểm tự chấm": score.selfScore, "Điểm BTV duyệt": score.score, ...score.details,
+    "Điểm tự chấm đã nộp": score.submitted === false ? "" : score.selfScore,
+    "Điểm chi đoàn chấm": score.score, "Điểm BTV duyệt": review.published_scores?.[score.mssv] ?? "",
+    ...exportedBranchDetails(score.details),
   }));
   const workbook = xlsx.utils.book_new();
   xlsx.utils.book_append_sheet(workbook, xlsx.utils.json_to_sheet(rows), "Điểm rèn luyện");
@@ -47,9 +61,9 @@ async function exportFacultyScores(reviews: Review[], semester: string) {
         "Họ tên": score.name,
         "Chi đoàn": review.branch_class,
         "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
-        "Điểm tự chấm": score.selfScore,
-        "Điểm chi đoàn": score.score,
-        "Điểm BTV duyệt": review.approved_at || approved.has(score.mssv) ? score.score : "",
+        "Điểm tự chấm đã nộp": score.submitted === false ? "" : score.selfScore,
+        "Điểm chi đoàn chấm": score.score,
+        "Điểm BTV duyệt": review.approved_at || approved.has(score.mssv) ? publishedScoreFor(review, score.mssv) ?? "" : "",
         "Chi tiết": score.details ?? {},
       })),
     };
@@ -66,7 +80,7 @@ async function exportFacultyScores(reviews: Review[], semester: string) {
       name = base.slice(0, 31 - suffix.length) + suffix;
     }
     usedNames.add(name.toLowerCase());
-    const sheet = xlsx.utils.json_to_sheet(rows.map(({ "Chi tiết": details, ...row }) => ({ ...row, ...details })));
+    const sheet = xlsx.utils.json_to_sheet(rows.map(({ "Chi tiết": details, ...row }) => ({ ...row, ...exportedBranchDetails(details) })));
     xlsx.utils.book_append_sheet(workbook, sheet, name);
   }
   const filename = semester.replace(/[<>:"/\\|?*]/g, "-");
@@ -171,24 +185,30 @@ export function FacultyReviews({ semester, onApproved }: {
             </summary>
             <div className="mt-2 sm:max-h-[28rem] overflow-auto">
               <table className="staff-responsive-table w-full text-left">
-                <thead className="bg-slate-50 text-slate-700"><tr><th className="p-2">MSSV</th><th className="p-2">Họ tên</th><th className="p-2">Phiếu ĐRL</th><th className="p-2">Tự chấm</th><th className="p-2">Chi đoàn chấm</th><th className="p-2">BTV duyệt</th><th className="p-2">Chi tiết</th></tr></thead>
-                <tbody>{scores.map((score) => (
-                  <tr key={score.mssv} className={`border-t border-slate-100 ${score.selfScore > 0 || score.score > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
-                    <td className="p-2" data-label="MSSV">{score.mssv}</td>
-                    <td className="p-2 font-bold" data-label="Họ tên">{score.name}</td>
-                    <td className="p-2" data-label="Phiếu ĐRL">{score.submitted === false ? "Chưa nộp" : "Đã nộp"}</td>
-                    <td className="p-2" data-label="Tự chấm">{score.selfScore}</td>
-                    <td className="p-2" data-label="Chi đoàn chấm">{score.score}</td>
-                    <td className="p-2" data-label="BTV duyệt">
-                      {review.approved_at || approved.has(score.mssv)
-                        ? <span className="font-semibold text-teal-700">Đã duyệt</span>
-                        : <button type="button" disabled={pending} aria-label={`Duyệt điểm cho ${score.name} (${score.mssv})`} onClick={() => approve(review.branch_class, score)} className="rounded-lg border border-teal-200 px-2 py-1 font-bold text-teal-800 disabled:opacity-50">Duyệt</button>}
-                    </td>
-                    <td className="p-2">
-                      <button type="button" aria-label={`Xem phiếu của ${score.name} (${score.mssv})`} onClick={() => setSelected({ branch: review.branch_class, mssv: score.mssv })} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#007A87] hover:bg-teal-50">Xem phiếu</button>
-                    </td>
-                  </tr>
-                ))}</tbody>
+                <thead className="bg-slate-50 text-slate-700"><tr><th className="p-2">MSSV</th><th className="p-2">Họ tên</th><th className="p-2">Phiếu ĐRL</th><th className="p-2">Tự chấm đã nộp</th><th className="p-2">Chi đoàn chấm</th><th className="p-2">BTV duyệt</th><th className="p-2">Chi tiết</th></tr></thead>
+                <tbody>{scores.map((score) => {
+                  const publishedScore = publishedScoreFor(review, score.mssv);
+                  return (
+                    <tr key={score.mssv} className={`border-t border-slate-100 ${score.selfScore > 0 || score.score > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
+                      <td className="p-2" data-label="MSSV">{score.mssv}</td>
+                      <td className="p-2 font-bold" data-label="Họ tên">{score.name}</td>
+                      <td className="p-2" data-label="Phiếu ĐRL">{score.submitted === false ? "Chưa nộp" : "Đã nộp"}</td>
+                      <td className="p-2" data-label="Tự chấm đã nộp">{score.submitted === false ? "—" : (score.selfScore ?? "—")}</td>
+                      <td className="p-2" data-label="Chi đoàn chấm">{score.score ?? "—"}</td>
+                      <td className="p-2" data-label="BTV duyệt">
+                        {review.approved_at || approved.has(score.mssv)
+                          ? <span className="font-semibold text-teal-700">
+                            {publishedScore === null
+                              ? "Đã duyệt · Chưa có điểm công bố" : `Đã duyệt · ${publishedScore} đ`}
+                          </span>
+                          : <button type="button" disabled={pending} aria-label={`Duyệt điểm cho ${score.name} (${score.mssv})`} onClick={() => approve(review.branch_class, score)} className="rounded-lg border border-teal-200 px-2 py-1 font-bold text-teal-800 disabled:opacity-50">Duyệt</button>}
+                      </td>
+                      <td className="p-2">
+                        <button type="button" aria-label={`Xem phiếu của ${score.name} (${score.mssv})`} onClick={() => setSelected({ branch: review.branch_class, mssv: score.mssv })} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#007A87] hover:bg-teal-50">Xem phiếu</button>
+                      </td>
+                    </tr>
+                  );
+                })}</tbody>
               </table>
             </div>
             {!review.approved_at && <button type="button" disabled={pending} onClick={() => approve(review.branch_class)} className="mt-3 rounded-lg bg-[#007A87] px-3 py-2 font-bold text-white disabled:opacity-50">Duyệt cả lớp</button>}

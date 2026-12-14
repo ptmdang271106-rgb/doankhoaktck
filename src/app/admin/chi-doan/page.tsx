@@ -9,14 +9,19 @@ import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { ProofLinks } from "@/components/ProofLinks";
+import StudentProofReview, { CriterionEvidence } from "../StudentProofReview";
 import { searchStudents } from "@/lib/student-search";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
-import { drlFormProofSource } from "@/lib/drl-proof-scores";
-import { DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
+import { criterionCode, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
+import { groupProofsByCriterion } from "@/lib/drl-proof-scores";
+import { getDRLScoreSummary, readDrlScore } from "@/lib/drl-status";
 import { getEventQr } from "@/lib/event-qr";
 import CriterionReview from "./CriterionReview";
 import StaffWorkspace, { WorkspaceStats, type StaffNavItem } from "../StaffWorkspace";
+
+const itemIdsByCode = new Map(DRL_SECTIONS_FULL.flatMap((section) =>
+  section.items.map((item) => [criterionCode(item.id), item.id] as const)
+));
 
 function formatAttendanceDateTime(value: unknown) {
   const date = new Date(String(value || ""));
@@ -62,6 +67,7 @@ export default function ChiDoanDashboard() {
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(false);
   const reviewRequest = useRef(0);
+  const submissionsRequest = useRef(0);
   const reviewListHeading = useRef<HTMLHeadingElement>(null);
   const reviewSheetHeading = useRef<HTMLHeadingElement>(null);
   const reviewNextButton = useRef<HTMLButtonElement>(null);
@@ -97,12 +103,16 @@ export default function ChiDoanDashboard() {
   const approvedCount = branchReview?.approved_mssvs?.length ?? 0;
   const fmt = (time: number) => new Date(time).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" });
   const canGrade = attendanceNow >= startsAt && attendanceNow < gradingEnds && !branchReview;
+  const selectedEntry = selectedStudent ? submissionsMap[`${selectedStudent.mssv}_${reviewSemester}`] ?? studentSubmission : null;
+  const selectedScores = getDRLScoreSummary(selectedEntry, Boolean(branchReview));
+  const studentProofsByCriterion = groupProofsByCriterion(studentProofs, itemIdsByCode);
   const gradeUnavailable = branchReview
     ? "Bảng điểm đã được gửi lên BTV Đoàn khoa."
     : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
     : !canGrade ? "Đã hết 48 giờ dành cho chi đoàn chấm điểm."
-    : getDRLStatus(studentSubmission) === "Chưa nộp" ? "Đoàn viên chưa nộp phiếu ở học kỳ này."
-    : getDRLStatus(studentSubmission) === "Đã duyệt" ? "Phiếu này đã được duyệt."
+    : selectedScores.status === "Chưa nộp" ? "Đoàn viên chưa nộp phiếu ở học kỳ này."
+    : selectedScores.status === "Đã duyệt" ? "Phiếu này đã được duyệt."
+    : selectedEntry?.submission_revision !== studentSubmission?.submission_revision ? "Phiếu đã thay đổi. Hãy mở lại phiếu để chấm bản mới."
     : "";
 
   async function sendReview() {
@@ -413,10 +423,11 @@ export default function ChiDoanDashboard() {
     if (!studentsInClass.length || !reviewSemester) return;
     let active = true;
     async function loadSubmissions() {
+      const request = ++submissionsRequest.current;
       const { data, error } = await supabase.from("drl_submissions")
-        .select("mssv,semester_id,status,final_score,self_score,branch_score")
+        .select("mssv,semester_id,status,final_score,self_score,branch_score,submitted_at,submission_revision,branch_scores_detail")
         .eq("semester_id", reviewSemester).in("mssv", studentsInClass.map((student) => student.mssv));
-      if (!active) return;
+      if (!active || request !== submissionsRequest.current) return;
       if (error) setWorkflowError(error.message);
       else setSubmissionsMap((previous) => ({
         ...previous,
@@ -425,7 +436,8 @@ export default function ChiDoanDashboard() {
     }
     void loadSubmissions();
     const timer = window.setInterval(loadSubmissions, 30000);
-    return () => { active = false; window.clearInterval(timer); };
+    window.addEventListener("focus", loadSubmissions);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", loadSubmissions); };
   }, [studentsInClass, reviewSemester, reviewRefresh, approvedCount, branchReview?.approved_at]);
 
   const getStudentSub = (mssv: string) => {
@@ -453,6 +465,7 @@ export default function ChiDoanDashboard() {
     reviewStatusFilter === "Tất cả" || reviewStatus(getStudentSub(student.mssv)) === reviewStatusFilter
   );
   const branchApprovedCount = studentsInClass.filter((student) => reviewStatus(getStudentSub(student.mssv)) === "BCH Chi đoàn đã duyệt").length;
+  const savedGradeCount = branchReview ? 0 : studentsInClass.filter((student) => reviewStatus(getStudentSub(student.mssv)) === "Chi đoàn đã chấm").length;
 
   const matchingStudents = searchStudents(statusFilteredStudents, reviewSearch);
 
@@ -515,14 +528,10 @@ export default function ChiDoanDashboard() {
       setSelectedStudent(st);
       setStudentProofs(proofs || []);
       if (sub) {
+        submissionsRequest.current++;
         setStudentSubmission(sub);
-        const detail = sub.branch_scores_detail || sub.scores_detail;
-        setOfficerScores(getDRLStatus(sub) === "Chưa nộp" ? {} : Object.fromEntries(
-          DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [
-            item.id,
-            Math.max(0, Number(detail?.[item.id]) || 0),
-          ]))
-        ));
+        setSubmissionsMap((previous) => ({ ...previous, [`${st.mssv}_${reviewSemester}`]: sub }));
+        setOfficerScores(getDRLStatus(sub) === "Đã nộp" ? getDrlBranchScores(sub.branch_scores_detail ?? sub.scores_detail, sub.scores_detail) : {});
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
@@ -554,12 +563,13 @@ export default function ChiDoanDashboard() {
     }
   };
 
-  const reviewScores = gradeUnavailable ? officerScores : { ...officerScores, ...DRL_FIXED_SCORES };
-  const grandOfficerTotalScore = getDrlTotalScore(reviewScores);
+  const savedBranchDetails = selectedEntry?.branch_scores_detail ?? null;
+  const reviewScores = gradeUnavailable ? savedBranchDetails : getDrlBranchScores(officerScores, studentSubmission?.scores_detail);
+  const grandOfficerTotalScore = reviewScores ? getDrlTotalScore(reviewScores) : null;
 
   const handleSaveBranchScore = async () => {
     const request = reviewRequest.current;
-    if (!selectedStudent || gradeUnavailable || savingReview) return;
+    if (!selectedStudent || !studentSubmission || !reviewScores || gradeUnavailable || savingReview) return;
     setSavingReview(true);
     setScoreSaveError("");
     setScoreSaveSuccess(false);
@@ -577,6 +587,7 @@ export default function ChiDoanDashboard() {
         branch_score: grandOfficerTotalScore,
         branch_scores_detail: reviewScores,
       };
+      submissionsRequest.current++;
       setSubmissionsMap((previous) => ({
         ...previous,
         [`${selectedStudent.mssv}_${reviewSemester}`]: savedSubmission,
@@ -633,11 +644,11 @@ export default function ChiDoanDashboard() {
                 <div>
                   <h2 className="font-bold text-[#004A52]">{semester.title}</h2>
                   <p>{branchReview?.approved_at ? "BTV Đoàn khoa đã duyệt bảng điểm."
-                    : branchReview ? "Chi đoàn đã khóa nộp phiếu và gửi bảng điểm lên BTV Đoàn khoa."
+                    : branchReview ? "Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa."
                     : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
                     : attendanceNow >= gradingEnds ? "Đã hết thời gian chấm điểm. Đang chờ Bí thư gửi bảng điểm."
                     : attendanceNow >= closedAt ? "Cổng đã khóa. Hạn chấm của chi đoàn: " + fmt(gradingEnds)
-                    : "Chi đoàn có thể chấm và gửi sớm. Cổng nộp sẽ khóa ngay khi gửi."}</p>
+                    : "Chi đoàn có thể chấm và gửi sớm. Sinh viên vẫn có thể sửa phiếu đến hết hạn học kỳ."}</p>
                   {branchReview && !branchReview.approved_at && approvedCount > 0 && <p className="mt-1 text-xs">BTV đã duyệt {approvedCount} phiếu.</p>}
                   {!branchReview && attendanceNow >= startsAt && <p className="mt-1 text-xs">Đã chấm {gradedCount}/{daNopCount} phiếu đã nộp. {chuaNopCount} đoàn viên chưa nộp sẽ được ghi 0 điểm.</p>}
                 </div>
@@ -827,7 +838,8 @@ export default function ChiDoanDashboard() {
               >
                 <option value="Tất cả">Tất cả ({studentsInClass.length})</option>
                 <option value="Chưa nộp">Chưa nộp ({chuaNopCount})</option>
-                <option value="Đã nộp">Đã nộp phiếu ({daNopCount - branchApprovedCount})</option>
+                <option value="Đã nộp">Đã nộp phiếu ({daNopCount - branchApprovedCount - savedGradeCount})</option>
+                <option value="Chi đoàn đã chấm">Chi đoàn đã chấm ({savedGradeCount})</option>
                 <option value="BCH Chi đoàn đã duyệt">BCH Chi đoàn đã duyệt ({branchApprovedCount})</option>
                 <option value="BTV Đoàn khoa đã duyệt">BTV Đoàn khoa đã duyệt ({daDuyetCount})</option>
               </select>
@@ -838,7 +850,8 @@ export default function ChiDoanDashboard() {
               {[
                 { id: "Tất cả", label: "Tất cả", count: studentsInClass.length },
                 { id: "Chưa nộp", label: "Chưa nộp", count: chuaNopCount },
-                { id: "Đã nộp", label: "Đã nộp", count: daNopCount - branchApprovedCount },
+                { id: "Đã nộp", label: "Đã nộp", count: daNopCount - branchApprovedCount - savedGradeCount },
+                { id: "Chi đoàn đã chấm", label: "Chi đoàn đã chấm", count: savedGradeCount },
                 { id: "BCH Chi đoàn đã duyệt", label: "BCH Chi đoàn đã duyệt", count: branchApprovedCount },
                 { id: "BTV Đoàn khoa đã duyệt", label: "BTV Đoàn khoa đã duyệt", count: daDuyetCount },
               ].map(item => (
@@ -898,7 +911,6 @@ export default function ChiDoanDashboard() {
                         <span className="block text-slate-500 font-mono text-[11px] mt-0.5">{st.mssv} - {st.student_class}</span>
                       </span>
                       <DRLStatusBadge status={stStatus} size="sm" />
-                      {stStatus === "Đã nộp" && sub?.branch_score != null && <span className="text-[10px] font-bold text-teal-700">Chi đoàn đã chấm</span>}
                     </button>
                   );
                 })}
@@ -917,68 +929,44 @@ export default function ChiDoanDashboard() {
                 >
                   ← Danh sách đoàn viên
                 </button>
-                <div className="flex justify-between items-center border-b border-slate-100 pb-3 gap-3">
+                <div className="space-y-3 border-b border-slate-100 pb-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 ref={reviewSheetHeading} tabIndex={-1} className="scroll-mt-20 text-sm font-black text-[#004A52] uppercase">
                         Chấm điểm cho: {selectedStudent.full_name}
                       </h2>
-                      <DRLStatusBadge status={reviewStatus(studentSubmission)} size="sm" />
+                      <DRLStatusBadge status={selectedScores.workflowStatus} size="sm" />
                     </div>
                     <span className="text-xs text-slate-500 font-mono">{selectedStudent.mssv} | {selectedStudent.student_class}</span>
                   </div>
-                  <div className="text-right flex-shrink-0">
-                    <span className="text-xs text-slate-400 block">Điểm SV tự chấm:</span>
-                    <span className="text-lg font-black text-[#EE6425]">{studentSubmission?.self_score || 0} đ</span>
-                  </div>
+                  <dl className="grid grid-cols-1 gap-2 rounded-xl bg-slate-50 p-3 text-xs text-slate-700 sm:grid-cols-3">
+                    <div><dt>SV tự chấm</dt><dd className="mt-1 font-black">{selectedScores.selfScore ?? "—"}</dd></div>
+                    <div><dt>Chi đoàn đã lưu</dt><dd className="mt-1 font-black">{selectedScores.branchScore ?? "—"}</dd></div>
+                    <div><dt>BTV duyệt chính thức</dt><dd className="mt-1 font-black text-teal-800">{selectedScores.finalScore ?? "—"}</dd></div>
+                  </dl>
                 </div>
 
-                <div>
-                  <h3 className="text-xs font-bold text-slate-700 uppercase mb-2">Minh chứng sinh viên nộp ({studentProofs.length})</h3>
-                  {studentProofs.length === 0 ? (
-                    <p className="text-xs text-slate-400 italic">Sinh viên chưa nộp minh chứng nào trong học kỳ này.</p>
-                  ) : (
-                    <div className="space-y-2 max-h-48 overflow-y-auto">
-                      {studentProofs.map((p, pIdx) => (
-                        <div key={pIdx} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                          <div>
-                            <span className="font-bold text-slate-800 block">{p.title}</span>
-                            <span className="text-[11px] text-slate-500">{p.category_code}{p.source !== drlFormProofSource && ` (+${p.points}đ)`}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <ProofLinks value={p.image} />
-                            <button
-                              disabled={!canGrade}
-                              onClick={() => handleReviewProof(p.id, p.status !== "Đã duyệt")}
-                              className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition ${
-                                p.status === "Đã duyệt" ? "bg-green-100 text-green-700 hover:bg-green-200" : "bg-amber-100 text-amber-700 hover:bg-amber-200"
-                              }`}
-                            >
-                              {p.status || "Chờ duyệt"}
-                            </button>
-                            {canGrade && <button type="button" className="font-bold text-red-700" onClick={() => {
-                              if (confirm("Xóa minh chứng " + p.title + "?")) void handleReviewProof(p.id, null);
-                            }}>Xóa</button>}
-
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <StudentProofReview
+                  proofs={studentProofs} canReview={canGrade}
+                  onToggle={(proof) => void handleReviewProof(proof.id, proof.status !== "Đã duyệt")}
+                  onRemove={(proof) => {
+                    if (confirm("Xóa minh chứng " + proof.title + "?")) void handleReviewProof(proof.id, null);
+                  }}
+                />
 
                 <div className="space-y-4 pt-2">
                   <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
 
                   <div className="space-y-6 lg:max-h-[500px] lg:overflow-y-auto lg:pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
-                      const secScore = getDrlSectionScore(section, reviewScores);
+                      const secScore = reviewScores && section.items.some((item) => readDrlScore(reviewScores[item.id]) !== null)
+                        ? getDrlSectionScore(section, reviewScores) : null;
                       return (
                         <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                           <div className="bg-slate-100 p-3 sm:p-3.5 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs font-black text-[#004A52]">
                             <span>{section.title} (Tối đa {section.maxPoints} đ)</span>
                             <span className="bg-white px-3 py-1 rounded-xl border border-slate-200 text-[#EE6425] self-start sm:self-auto">
-                              Lớp chấm phần này: {secScore} / {section.maxPoints} đ
+                              {secScore === null ? "Chưa có điểm chi đoàn theo mục" : `Lớp chấm phần này: ${secScore} / ${section.maxPoints} đ`}
                             </span>
                           </div>
 
@@ -993,33 +981,34 @@ export default function ChiDoanDashboard() {
                               </thead>
                               <tbody className="divide-y divide-slate-100">
                                 {section.items.map((item) => {
-                                  const svVal = studentSubmission?.scores_detail?.[item.id] || 0;
-                                  const classVal = reviewScores[item.id] ?? svVal;
+                                  const svVal = readDrlScore(studentSubmission?.scores_detail?.[item.id]);
+                                  const classVal = readDrlScore(reviewScores?.[item.id]);
 
                                   return (
                                     <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
                                       <td className="py-3 px-2 sm:px-3 text-slate-700">
                                         <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                         <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.fixedScore === undefined ? item.subtext : !gradeUnavailable ? "Điểm cố định" : ""}</span>
+                                        <CriterionEvidence proofs={studentProofsByCriterion[item.id] ?? []} attached={studentSubmission?.proofs_detail?.[item.id]} />
                                       </td>
                                       <td className="py-3 px-1 sm:px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
-                                        {svVal} đ
+                                        {svVal === null ? "—" : `${svVal} đ`}
                                       </td>
                                       <td className="py-3 px-1 sm:px-3 text-center align-top pt-3">
                                         <div className="flex flex-col items-center">
-                                          <input
+                                          {gradeUnavailable ? <span>{classVal === null ? "—" : `${classVal} đ`}</span> : <input
                                             type="number"
-                                            disabled={item.fixedScore !== undefined || Boolean(gradeUnavailable) || savingReview}
+                                            disabled={item.fixedScore !== undefined || savingReview}
                                             min="0"
                                             step="any"
-                                            value={classVal}
+                                            value={classVal ?? 0}
                                             onChange={(e) => {
                                               const val = Math.max(0, Number(e.target.value) || 0);
                                               setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
                                               setScoreSaveSuccess(false);
                                             }}
                                             className="w-12 sm:w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
-                                          />
+                                          />}
                                         </div>
                                       </td>
                                     </tr>
@@ -1036,9 +1025,10 @@ export default function ChiDoanDashboard() {
 
                 <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row justify-between items-center gap-4 bg-orange-50/50 p-4 rounded-2xl">
                   <div>
-                    <span className="text-xs text-slate-500 block">TỔNG ĐIỂM CHI ĐOÀN CHẤM</span>
-                    {studentSubmission?.branch_score != null && <span className="block text-xs font-bold text-teal-700">Đã lưu {studentSubmission.branch_score} điểm</span>}
-                    <span className="text-2xl font-black text-[#EE6425]">{grandOfficerTotalScore} / 100 điểm</span>
+                    <span className="text-xs text-slate-500 block">{gradeUnavailable && selectedScores.finalScore !== null ? "ĐIỂM BTV DUYỆT CHÍNH THỨC" : "TỔNG ĐIỂM CHI ĐOÀN CHẤM"}</span>
+                    <span className="text-2xl font-black text-[#EE6425]">
+                      {gradeUnavailable ? selectedScores.finalScore ?? selectedScores.branchScore ?? "—" : grandOfficerTotalScore ?? "—"} / 100 điểm
+                    </span>
                   </div>
 
                   <div className="space-y-1">

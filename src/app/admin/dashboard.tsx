@@ -16,16 +16,21 @@ import { supabase } from "@/lib/supabase";
 import { studentColumns } from "@/lib/student-import";
 import { searchStudents } from "@/lib/student-search";
 import { generateCtuetEmail } from "@/lib/student-email";
-import { ProofLinks } from "@/components/ProofLinks";
+import StudentProofReview, { CriterionEvidence } from "./StudentProofReview";
 import { DRLStatusBadge, getDRLStatus, matchesDRLStatus } from "@/components/DRLStatusBadge";
+import { getDRLScoreSummary } from "@/lib/drl-status";
 import { getEventQr } from "@/lib/event-qr";
 import { eventWithImages, packEventDescription } from "@/lib/event-images";
-import { drlFormProofSource } from "@/lib/drl-proof-scores";
-import { DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
+import { criterionCode, DRL_SECTIONS_FULL, getDrlSectionScore } from "@/lib/drl-criteria";
+import { groupProofsByCriterion } from "@/lib/drl-proof-scores";
 import { uploadMediaFile } from "@/lib/media-storage";
 import { DEFAULT_TRUYEN_THONG_SU_KIEN_CONTENT } from "@/lib/intro-content";
 import { createFacultyEvent } from "./event-actions";
 import { branchAttendancePrefix, eventDateTime } from "@/lib/event-attendance";
+
+const adminItemIdsByCode = new Map(DRL_SECTIONS_FULL.flatMap((section) =>
+  section.items.map((item) => [criterionCode(item.id), item.id] as const)
+));
 
 const EVENT_CRITERIA_OPTIONS = [
   { code: "I.1", label: "I.1 Điểm TB học tập tích lũy thang 4", max: 5 },
@@ -127,6 +132,19 @@ const getDrlClassification = (score: unknown) => {
   if (value >= 35) return "Yếu";
   return "Kém";
 };
+
+function readScoreDetails(value: unknown): Record<string, number> {
+  let details = value;
+  if (typeof details === "string") {
+    try { details = JSON.parse(details); } catch { return {}; }
+  }
+  if (!details || typeof details !== "object" || Array.isArray(details)) return {};
+  return Object.fromEntries(Object.entries(details).flatMap(([key, raw]) => {
+    if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim())) return [];
+    const score = Number(raw);
+    return Number.isFinite(score) ? [[key, score]] : [];
+  }));
+}
 
 const safeExportName = (value: string) => value
   .normalize("NFD")
@@ -245,8 +263,11 @@ export function AdminDashboard() {
   }).length;
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [studentProofs, setStudentProofs] = useState<any[]>([]);
-  const [studentSubmission, setStudentSubmission] = useState<any>(null);
-  const [officerScores, setOfficerScores] = useState<{ [key: string]: number }>({});
+  const studentSubmission = selectedStudent ? submissionsMap[`${selectedStudent.mssv}_${reviewSemester}`] : null;
+  const studentProofsByCriterion = groupProofsByCriterion(studentProofs, adminItemIdsByCode);
+  const selectedScoreSummary = getDRLScoreSummary(studentSubmission);
+  const selectedSelfDetails = selectedScoreSummary.submitted ? readScoreDetails(studentSubmission?.scores_detail) : {};
+  const selectedBranchDetails = selectedScoreSummary.branchScore !== null ? readScoreDetails(studentSubmission?.branch_scores_detail) : {};
 
   // State sự kiện
   const [eventTitle, setEventTitle] = useState("");
@@ -393,14 +414,14 @@ export function AdminDashboard() {
       .order("created_at", { ascending: false });
     if (supportData) setSupportRequests(supportData as SupportRequest[]);
 
-    const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,final_score,self_score,scores_detail,branch_scores_detail");
+    const { data: subData } = await supabase.from("drl_submissions").select("mssv,semester_id,status,submitted_at,final_score,self_score,branch_score,scores_detail,branch_scores_detail");
     if (subData) {
       const map: Record<string, any> = {};
       subData.forEach((sub: any) => {
         map[`${sub.mssv}_${sub.semester_id}`] = sub;
         map[sub.mssv] = sub;
       });
-      setSubmissionsMap(map);
+      setSubmissionsMap((previous) => ({ ...previous, ...map }));
     }
   };
 
@@ -690,7 +711,7 @@ export function AdminDashboard() {
         .eq("mssv", st.mssv)
         .eq("semester_id", reviewSemester);
 
-      const { data: sub } = await supabase
+      const { data: sub, error } = await supabase
         .from("drl_submissions")
         .select("*")
         .eq("mssv", st.mssv)
@@ -698,18 +719,14 @@ export function AdminDashboard() {
         .maybeSingle();
 
       if (request !== reviewRequest.current) return;
+      if (error) throw error;
       setSelectedStudent(st);
       setStudentProofs(proofs || []);
-      if (sub) {
-        setStudentSubmission(sub);
-        // Có phiếu SV thì lấy điểm tự chấm làm mặc định; chưa nộp thì lớp chấm = 0.
-        setOfficerScores(sub.branch_scores_detail || (getDRLStatus(sub) === "Đã duyệt" ? sub.scores_detail || {} : {}));
-      } else {
-        setStudentSubmission(null);
-        setOfficerScores({});
-      }
+      setSubmissionsMap((previous) => ({ ...previous, [`${st.mssv}_${reviewSemester}`]: sub }));
     } catch (e) {
-      console.error(e);
+      if (request === reviewRequest.current) {
+        setAdminNotice({ type: "error", title: "Không tải được phiếu ĐRL", message: "Vui lòng mở lại phiếu để thử lại." });
+      }
     }
   };
 
@@ -726,9 +743,6 @@ export function AdminDashboard() {
     await supabase.from("proofs").delete().eq("id", proofId);
     if (request === reviewRequest.current) handleSelectStudentForReview(selectedStudent);
   };
-
-  const grandOfficerTotalScore = getDrlTotalScore(officerScores);
-
 
   const handleProcessPasteData = async () => {
     if (!enrollmentClass) return alert("Vui lòng chọn lớp trước khi thêm sinh viên.");
@@ -1052,59 +1066,61 @@ export function AdminDashboard() {
     const semesterName = semester?.title || reviewSemester;
     const criteria = DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => ({
       id: item.id,
-      code: item.id.replace("_", "."),
+      code: criterionCode(item.id),
     })));
 
-    const summaryHeaders = ["STT", "MSSV", "Họ và tên", "Lớp", "Học kỳ", "Trạng thái", "Điểm tự chấm", "Điểm chính thức", "Xếp loại"];
+    const summaryHeaders = ["STT", "MSSV", "Họ và tên", "Lớp", "Học kỳ", "Trạng thái", "Điểm tự chấm đã nộp", "Điểm chi đoàn chấm", "Điểm BTV duyệt", "Xếp loại"];
     const summaryRows = exportStudents.map((student, index) => {
-      const submission = submissionsMap[`${student.mssv}_${reviewSemester}`];
-      const status = getDRLStatus(submission);
-      const hasFinalScore = submission?.final_score !== null && submission?.final_score !== undefined && submission?.final_score !== "";
+      const scores = getDRLScoreSummary(submissionsMap[`${student.mssv}_${reviewSemester}`]);
       return [
         index + 1,
         String(student.mssv || ""),
         String(student.full_name || ""),
         String(student.student_class || ""),
         semesterName,
-        status,
-        submission?.self_score ?? "",
-        hasFinalScore ? Number(submission.final_score) : "",
-        hasFinalScore ? getDrlClassification(submission.final_score) : "",
+        scores.workflowStatus,
+        scores.selfScore ?? "",
+        scores.branchScore ?? "",
+        scores.finalScore ?? "",
+        scores.finalScore !== null ? getDrlClassification(scores.finalScore) : "",
       ];
     });
     const summarySheet = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
     summarySheet["!cols"] = [
       { wch: 6 }, { wch: 18 }, { wch: 30 }, { wch: 28 }, { wch: 24 },
-      { wch: 16 }, { wch: 15 }, { wch: 18 }, { wch: 15 },
+      { wch: 27 }, { wch: 22 }, { wch: 22 }, { wch: 18 }, { wch: 15 },
     ];
-    summarySheet["!autofilter"] = { ref: `A1:I${summaryRows.length + 1}` };
+    summarySheet["!autofilter"] = { ref: `A1:J${summaryRows.length + 1}` };
 
-    const detailHeaders = ["STT", "MSSV", "Họ và tên", "Lớp", ...criteria.map((item) => item.code), "Tổng tự chấm", "Điểm chính thức"];
+    const detailHeaders = [
+      "STT", "MSSV", "Họ và tên", "Lớp",
+      "Điểm tự chấm đã nộp", "Điểm chi đoàn chấm", "Điểm BTV duyệt",
+      ...criteria.map((item) => `Tự chấm ${item.code}`),
+      ...criteria.map((item) => `Chi đoàn ${item.code}`),
+    ];
     const detailRows = exportStudents.map((student, index) => {
       const submission = submissionsMap[`${student.mssv}_${reviewSemester}`];
-      let scoreDetail: Record<string, unknown> = {};
-      if (submission?.branch_scores_detail && getDRLStatus(submission) === "Đã duyệt") {
-        scoreDetail = submission.branch_scores_detail;
-      } else if (submission?.scores_detail && typeof submission.scores_detail === "object") {
-        scoreDetail = submission.scores_detail;
-      } else if (typeof submission?.scores_detail === "string") {
-        try { scoreDetail = JSON.parse(submission.scores_detail); } catch { scoreDetail = {}; }
-      }
+      const scores = getDRLScoreSummary(submission);
+      const selfDetails = scores.submitted ? readScoreDetails(submission?.scores_detail) : {};
+      const branchDetails = scores.branchScore !== null ? readScoreDetails(submission?.branch_scores_detail) : {};
       return [
         index + 1,
         String(student.mssv || ""),
         String(student.full_name || ""),
         String(student.student_class || ""),
-        ...criteria.map((item) => scoreDetail[item.id] ?? ""),
-        submission?.self_score ?? "",
-        submission?.final_score ?? "",
+        scores.selfScore ?? "",
+        scores.branchScore ?? "",
+        scores.finalScore ?? "",
+        ...criteria.map((item) => selfDetails[item.id] ?? ""),
+        ...criteria.map((item) => branchDetails[item.id] ?? ""),
       ];
     });
     const detailSheet = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
     detailSheet["!cols"] = [
       { wch: 6 }, { wch: 18 }, { wch: 30 }, { wch: 28 },
-      ...criteria.map(() => ({ wch: 7 })),
-      { wch: 15 }, { wch: 18 },
+      { wch: 22 }, { wch: 22 }, { wch: 18 },
+      ...criteria.map(() => ({ wch: 17 })),
+      ...criteria.map(() => ({ wch: 17 })),
     ];
     detailSheet["!autofilter"] = { ref: `A1:${XLSX.utils.encode_col(detailHeaders.length - 1)}${detailRows.length + 1}` };
 
@@ -1620,7 +1636,7 @@ export function AdminDashboard() {
                     {visibleStudents.map((s, idx) => {
                       const isEditing = editingMssv === s.mssv;
                       const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
-                      const drlStatus = getDRLStatus(sub);
+                      const drlStatus = getDRLScoreSummary(sub).workflowStatus;
 
                       if (isEditing) {
                         return (
@@ -1703,7 +1719,7 @@ export function AdminDashboard() {
                         {visibleStudents.map((s, idx) => {
                           const isEditing = editingMssv === s.mssv;
                           const sub = submissionsMap[`${s.mssv}_${reviewSemester}`];
-                          const drlStatus = getDRLStatus(sub);
+                          const drlStatus = getDRLScoreSummary(sub).workflowStatus;
 
                           if (isEditing) {
                             return (
@@ -2223,7 +2239,7 @@ export function AdminDashboard() {
                 )}
                 {filteredReviewStudents.map(st => {
                   const sub = submissionsMap[`${st.mssv}_${reviewSemester}`];
-                  const stStatus = getDRLStatus(sub);
+                  const stStatus = getDRLScoreSummary(sub).workflowStatus;
                   return (
                     <div
                       key={st.mssv}
@@ -2252,68 +2268,39 @@ export function AdminDashboard() {
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-sm font-black text-[#004A52] uppercase">
-                          Chấm điểm cho: {selectedStudent.full_name}
+                          Phiếu ĐRL của {selectedStudent.full_name}
                         </h2>
-                        <DRLStatusBadge status={getDRLStatus(studentSubmission)} size="sm" />
+                        <DRLStatusBadge status={selectedScoreSummary.workflowStatus} size="sm" />
                       </div>
                       <span className="text-xs text-slate-500 font-mono">{selectedStudent.mssv} | {selectedStudent.student_class}</span>
                     </div>
                     <div className="text-right flex-shrink-0">
-                      <span className="text-xs text-slate-400 block">Điểm SV tự chấm:</span>
-                      <span className="text-lg font-black text-[#EE6425]">{studentSubmission?.self_score || 0} đ</span>
+                      <span className="block text-xs text-slate-600">Tự chấm đã nộp</span>
+                      <span className="text-lg font-black text-[#EE6425]">
+                        {selectedScoreSummary.selfScore === null ? "—" : `${selectedScoreSummary.selfScore} đ`}
+                      </span>
                     </div>
                   </div>
 
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-700 uppercase mb-2">Minh chứng sinh viên nộp ({studentProofs.length})</h3>
-                    {studentProofs.length === 0 ? (
-                      <p className="text-xs text-slate-400 italic">Sinh viên chưa nộp minh chứng nào trong học kỳ này.</p>
-                    ) : (
-                      <div className="space-y-2 max-h-48 overflow-y-auto">
-                        {studentProofs.map((p, pIdx) => (
-                          <div key={pIdx} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                            <div>
-                              <span className="font-bold text-slate-800 block">{p.title}</span>
-                              <span className="text-[11px] text-slate-500">{p.category_code}{p.source !== drlFormProofSource && ` (+${p.points}đ)`}</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <ProofLinks value={p.image} />
-                              <button
-                                onClick={() => handleApproveProof(p.id, p.status)}
-                                className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition ${
-                                  p.status === "Đã duyệt" ? "bg-green-100 text-green-700 hover:bg-green-200" : "bg-amber-100 text-amber-700 hover:bg-amber-200"
-                                }`}
-                              >
-                                {p.status || "Chờ duyệt"}
-                              </button>
-                              <button
-                                onClick={() => handleDeleteProof(p.id, p.title)}
-                                className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition"
-                                title="Xóa minh chứng"
-                              >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                </svg>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <StudentProofReview
+                    proofs={studentProofs} canReview
+                    onToggle={(proof) => void handleApproveProof(proof.id, proof.status || "")}
+                    onRemove={(proof) => void handleDeleteProof(proof.id, proof.title)}
+                  />
 
                   <div className="space-y-4 pt-2">
                     <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
 
                     <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
                       {DRL_SECTIONS_FULL.map((section) => {
-                        const secScore = getDrlSectionScore(section, officerScores);
+                        const secScore = section.items.some((item) => selectedBranchDetails[item.id] !== undefined)
+                          ? getDrlSectionScore(section, selectedBranchDetails) : null;
                         return (
                           <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                             <div className="bg-slate-100 p-3 sm:p-3.5 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs font-black text-[#004A52]">
                               <span>{section.title} (Tối đa {section.maxPoints} đ)</span>
                               <span className="bg-white px-3 py-1 rounded-xl border border-slate-200 text-[#EE6425] self-start sm:self-auto">
-                                Lớp chấm phần này: {secScore} / {section.maxPoints} đ
+                                Lớp chấm phần này: {secScore === null ? "—" : `${secScore} / ${section.maxPoints} đ`}
                               </span>
                             </div>
 
@@ -2328,17 +2315,21 @@ export function AdminDashboard() {
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
                                   {section.items.map((item) => {
-                                    const svVal = studentSubmission?.scores_detail?.[item.id] || 0;
-                                    const classVal = officerScores[item.id];
+                                    const svVal = selectedSelfDetails[item.id];
+                                    const classVal = selectedBranchDetails[item.id];
 
                                     return (
                                       <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
                                         <td className="py-3 px-3 text-slate-700">
                                           <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                           <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.subtext}</span>
+                                          <CriterionEvidence
+                                            proofs={studentProofsByCriterion[item.id] ?? []}
+                                            attached={studentSubmission?.proofs_detail?.[item.id]}
+                                          />
                                         </td>
                                         <td className="py-3 px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
-                                          {svVal} đ
+                                          {svVal === undefined ? "—" : `${svVal} đ`}
                                         </td>
                                         <td className="py-3 px-3 text-center align-top pt-3">
                                           <div className="flex flex-col items-center">
@@ -2359,8 +2350,12 @@ export function AdminDashboard() {
 
                   <div className="sticky bottom-2 z-30 flex flex-col items-stretch justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 p-2.5 shadow-lg backdrop-blur sm:flex-row sm:items-center">
                     <div className="min-w-0">
-                      <span className="block text-[9px] font-bold uppercase leading-tight text-slate-500">Tổng điểm lớp chấm chính thức</span>
-                      <span className="text-lg font-black leading-tight text-[#EE6425]">{grandOfficerTotalScore} / 100 điểm</span>
+                      <span className="block text-xs font-bold text-slate-600">Điểm chi đoàn đã lưu</span>
+                      <span className="text-lg font-black text-[#EE6425]">{selectedScoreSummary.branchScore === null ? "—" : `${selectedScoreSummary.branchScore} đ`}</span>
+                    </div>
+                    <div className="min-w-0">
+                      <span className="block text-xs font-bold text-slate-600">Điểm chính thức do BTV duyệt</span>
+                      <span className="text-lg font-black text-[#004A52]">{selectedScoreSummary.finalScore === null ? "—" : `${selectedScoreSummary.finalScore} đ`}</span>
                     </div>
                   </div>
                 </>

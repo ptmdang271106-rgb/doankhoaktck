@@ -1,47 +1,9 @@
 import React from "react";
 
-export type DRLStatusType = "Chưa nộp" | "Đã nộp" | "Đã duyệt";
+import type { DRLStatusType } from "@/lib/drl-status";
 
-export function getDRLStatus(submission: any): DRLStatusType {
-  if (!submission) return "Chưa nộp";
-  const st = String(submission.status || "").toLowerCase().trim();
-  // Điểm lớp chấm được lưu tạm trong final_score khi BCH Chi đoàn gửi lên
-  // BTV. Trạng thái chờ duyệt phải được ưu tiên hơn việc final_score có giá trị.
-  if (st.includes("chờ duyệt") || st.includes("cho duyet")) return "Đã nộp";
-  // Khi sinh viên nộp lại, trạng thái Đã nộp luôn thắng final_score cũ
-  // (tránh hiển thị lại điểm đã duyệt trước đó).
-  if (st === "đã nộp" || st.includes("đã nộp")) return "Đã nộp";
-  if (
-    st === "đã duyệt" ||
-    st.includes("đã duyệt") ||
-    st.includes("công bố") ||
-    (submission.final_score !== null &&
-      submission.final_score !== undefined &&
-      submission.final_score !== "")
-  ) {
-    return "Đã duyệt";
-  }
-  if (!st || st === "chưa nộp") return "Chưa nộp";
-  return "Đã nộp";
-}
-
-export function getDRLWorkflowStatus(submission: { status?: unknown; final_score?: unknown } | null | undefined, branchSent = false) {
-  const rawStatus = String(submission?.status || "").toLowerCase();
-  const status = getDRLStatus(submission);
-  if (rawStatus.includes("chờ duyệt") || rawStatus.includes("cho duyet") || (branchSent && status === "Đã nộp")) {
-    return "BCH Chi đoàn đã duyệt";
-  }
-  return status === "Đã duyệt" ? "BTV Đoàn khoa đã duyệt" : status;
-}
-
-export function matchesDRLStatus(submission: any, expected: string) {
-  if (expected === "Tất cả") return true;
-  const actual = getDRLStatus(submission);
-  const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-  return normalize(actual) === normalize(expected)
-    || (normalize(expected).includes("da nop") && normalize(actual).includes("da nop"))
-    || (normalize(expected).includes("da duyet") && normalize(actual).includes("da duyet"));
-}
+export { getDRLStatus, getDRLWorkflowStatus, matchesDRLStatus } from "@/lib/drl-status";
+export type { DRLStatusType } from "@/lib/drl-status";
 
 export function DRLStatusBadge({
   status,
@@ -50,6 +12,7 @@ export function DRLStatusBadge({
   status: DRLStatusType | string;
   size?: "sm" | "md" | "lg";
 }) {
+  const isBranchGraded = status === "Chi đoàn đã chấm";
   const rawLabel = String(status || "");
   const isBranchApproved = rawLabel.toLowerCase().includes("bch") && rawLabel.toLowerCase().includes("duyệt");
   const isFacultyApproved = rawLabel.toLowerCase().includes("btv") && rawLabel.toLowerCase().includes("duyệt");
@@ -67,6 +30,14 @@ export function DRLStatusBadge({
     md: "px-3 py-1 text-xs",
     lg: "px-3.5 py-1.5 text-xs sm:text-sm",
   }[size];
+
+  if (isBranchGraded) {
+    return (
+      <span className={`inline-flex items-center rounded-full border border-teal-200 bg-teal-50 font-bold whitespace-nowrap text-teal-800 ${sizeClasses}`}>
+        Chi đoàn đã chấm
+      </span>
+    );
+  }
 
   if (norm === "Đã duyệt") {
     return (

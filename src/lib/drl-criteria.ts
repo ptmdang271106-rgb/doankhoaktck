@@ -1,4 +1,5 @@
 import { EVALUATION_DATA } from "./evaluation-data";
+import { readDrlScore } from "./drl-status";
 
 export function criterionCode(itemId: string) {
   const [section, item] = itemId.split("_");
@@ -160,4 +161,11 @@ export function getDrlSectionScore(section: DRLSection, scores: Readonly<Record<
 
 export function getDrlTotalScore(scores: Readonly<Record<string, number>>) {
   return DRL_SECTIONS_FULL.reduce((total, section) => total + getDrlSectionScore(section, scores), 0);
+}
+
+export function getDrlBranchScores(entered: Record<string, unknown> | null | undefined, submitted: Record<string, unknown> | null | undefined) {
+  return Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [
+    item.id,
+    readDrlScore(item.fixedScore === undefined ? entered?.[item.id] : submitted?.[item.id]) ?? 0,
+  ])));
 }

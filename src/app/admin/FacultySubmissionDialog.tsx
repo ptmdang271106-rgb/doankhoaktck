@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
 import { drlFormProofSource } from "@/lib/drl-proof-scores";
 import { criterionCode, DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
+import { getDRLScoreSummary } from "@/lib/drl-status";
 import { getFacultySubmission } from "./branch-actions";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getFacultySubmission>>["data"]>;
@@ -47,6 +48,8 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
   }, [semester, branch, mssv]);
 
   const detail = result?.data;
+  const saved = getDRLScoreSummary(detail?.submission);
+  const finalScore = detail?.approved ? saved.finalScore : null;
   const proofsByCode = new Map<string, Evidence[]>();
   const otherEvidence: Evidence[] = [];
   for (const proof of detail?.proofs ?? []) {
@@ -85,8 +88,9 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
           <>
             <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-xl bg-teal-50 p-3 text-xs text-[#004A52]">
               <span>{detail.score.submitted === false ? "Chưa nộp phiếu" : "Đã nộp phiếu"}</span>
-              <span>Tự chấm <strong>{detail.score.selfScore ?? 0} đ</strong></span>
-              <span>Chi đoàn chấm <strong>{detail.score.score ?? 0} đ</strong></span>
+              <span>Tự chấm đã nộp <strong>{detail.score.submitted === false || detail.score.selfScore == null ? "—" : `${detail.score.selfScore} đ`}</strong></span>
+              <span>Chi đoàn chấm <strong>{detail.score.score == null ? "—" : `${detail.score.score} đ`}</strong></span>
+              <span>Điểm BTV duyệt <strong>{finalScore === null ? "—" : `${finalScore} đ`}</strong></span>
               <span className="font-bold">{detail.approved ? "BTV đã duyệt" : "Chờ BTV duyệt"}</span>
             </div>
             {detail.score.submitted !== false && !detail.submission && (
@@ -108,9 +112,9 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {section.items.map((item) => {
-                        const selfScore = detail.score.submitted === false ? 0
-                          : detail.submission ? detail.submission.scores_detail?.[item.id] ?? 0 : "?";
-                        const branchScore = detail.score.details?.[item.id] ?? 0;
+                        const selfScore = detail.score.submitted === false ? "—"
+                          : detail.submission?.scores_detail?.[item.id] ?? "—";
+                        const branchScore = detail.score.details?.[item.id] ?? "—";
                         return (
                           <tr key={item.id} className={`align-top ${Number(selfScore) > 0 || Number(branchScore) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
                             <td className="p-2">
