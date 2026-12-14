@@ -134,13 +134,13 @@ export default function StaffWorkspace<T extends string>({
   }
 
   const brand = (
-    <div className="staff-brand">
+    <Link href="/" className="staff-brand" aria-label="Về trang chủ" title="Về trang chủ">
       <img
         src={siteImages.logo}
         alt="Tuổi trẻ Khoa Kỹ thuật Cơ khí - Trường Đại học Kỹ thuật - Công nghệ Cần Thơ"
         className="staff-brand-logo"
       />
-    </div>
+    </Link>
   );
 
   return (
