@@ -218,7 +218,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                             <p className="text-xs text-slate-600">{student.mssv}{status === "Chưa nộp" && " · Chưa nộp phiếu"}</p>
                           </div>
                           <div className="min-w-0 text-xs text-slate-600">
-                            {proofs.map((proof) => <p key={proof.id} className="break-words">{proof.title} · {proof.status || "Chờ duyệt"}</p>)}
+                            {proofs.map((proof) => <p key={proof.id} className="break-words">{proof.title}{proof.status && proof.status !== "Đã duyệt" ? ` · ${proof.status}` : ""}</p>)}
                             {links ? <ProofLinks value={links} /> : !proofs.length && <span>Chưa có minh chứng</span>}
                           </div>
                           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">

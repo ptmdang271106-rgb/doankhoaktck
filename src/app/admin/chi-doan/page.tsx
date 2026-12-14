@@ -9,11 +9,11 @@ import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import StudentProofReview, { CriterionEvidence } from "../StudentProofReview";
+import { CriterionEvidence } from "../StudentProofReview";
 import { searchStudents } from "@/lib/student-search";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
 import { criterionCode, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
-import { groupProofsByCriterion } from "@/lib/drl-proof-scores";
+import { criterionProofPoints, criterionScore, groupProofsByCriterion, readExtraPoints } from "@/lib/drl-proof-scores";
 import { getDRLScoreSummary, readDrlScore } from "@/lib/drl-status";
 import { getEventQr } from "@/lib/event-qr";
 import CriterionReview from "./CriterionReview";
@@ -106,6 +106,7 @@ export default function ChiDoanDashboard() {
   const selectedEntry = selectedStudent ? submissionsMap[`${selectedStudent.mssv}_${reviewSemester}`] ?? studentSubmission : null;
   const selectedScores = getDRLScoreSummary(selectedEntry, Boolean(branchReview));
   const studentProofsByCriterion = groupProofsByCriterion(studentProofs, itemIdsByCode);
+  const studentProofPoints = criterionProofPoints(studentProofs, itemIdsByCode);
   const gradeUnavailable = branchReview
     ? "Bảng điểm đã được gửi lên BTV Đoàn khoa."
     : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
@@ -526,12 +527,16 @@ export default function ChiDoanDashboard() {
         return;
       }
       setSelectedStudent(st);
-      setStudentProofs(proofs || []);
+      const loadedProofs = proofs || [];
+      setStudentProofs(loadedProofs);
       if (sub) {
         submissionsRequest.current++;
         setStudentSubmission(sub);
         setSubmissionsMap((previous) => ({ ...previous, [`${st.mssv}_${reviewSemester}`]: sub }));
-        setOfficerScores(getDRLStatus(sub) === "Đã nộp" ? getDrlBranchScores(sub.branch_scores_detail ?? sub.scores_detail, sub.scores_detail) : {});
+        const proofPoints = criterionProofPoints(loadedProofs, itemIdsByCode);
+        const savedGrade = sub.branch_scores_detail && typeof sub.branch_scores_detail === "object"
+          ? readExtraPoints(sub.branch_scores_detail, proofPoints) : {};
+        setOfficerScores(getDRLStatus(sub) === "Đã nộp" ? savedGrade : {});
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
@@ -564,7 +569,10 @@ export default function ChiDoanDashboard() {
   };
 
   const savedBranchDetails = selectedEntry?.branch_scores_detail ?? null;
-  const reviewScores = gradeUnavailable ? savedBranchDetails : getDrlBranchScores(officerScores, studentSubmission?.scores_detail);
+  const combinedOfficerScores = Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) =>
+    section.items.map((item) => [item.id, criterionScore(studentProofPoints[item.id] ?? 0, officerScores[item.id] ?? 0)] as const)
+  ));
+  const reviewScores = gradeUnavailable ? savedBranchDetails : getDrlBranchScores(combinedOfficerScores, studentSubmission?.scores_detail);
   const grandOfficerTotalScore = reviewScores ? getDrlTotalScore(reviewScores) : null;
 
   const handleSaveBranchScore = async () => {
@@ -946,16 +954,9 @@ export default function ChiDoanDashboard() {
                   </dl>
                 </div>
 
-                <StudentProofReview
-                  proofs={studentProofs} canReview={canGrade}
-                  onToggle={(proof) => void handleReviewProof(proof.id, proof.status !== "Đã duyệt")}
-                  onRemove={(proof) => {
-                    if (confirm("Xóa minh chứng " + proof.title + "?")) void handleReviewProof(proof.id, null);
-                  }}
-                />
-
                 <div className="space-y-4 pt-2">
                   <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
+                  <p className="text-[11px] text-slate-500">Số mờ trong ô là điểm cộng từ minh chứng sinh viên đã nộp; nhập thêm điểm để cộng dồn vào mục đó.</p>
 
                   <div className="space-y-6 lg:max-h-[500px] lg:overflow-y-auto lg:pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
@@ -983,32 +984,52 @@ export default function ChiDoanDashboard() {
                                 {section.items.map((item) => {
                                   const svVal = readDrlScore(studentSubmission?.scores_detail?.[item.id]);
                                   const classVal = readDrlScore(reviewScores?.[item.id]);
+                                  const proofVal = studentProofPoints[item.id] ?? 0;
+                                  const extraVal = officerScores[item.id] ?? 0;
+                                  const totalVal = criterionScore(proofVal, extraVal);
 
                                   return (
                                     <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
                                       <td className="py-3 px-2 sm:px-3 text-slate-700">
                                         <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                         <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.fixedScore === undefined ? item.subtext : !gradeUnavailable ? "Điểm cố định" : ""}</span>
-                                        <CriterionEvidence proofs={studentProofsByCriterion[item.id] ?? []} attached={studentSubmission?.proofs_detail?.[item.id]} />
+                                        <CriterionEvidence
+                                          proofs={studentProofsByCriterion[item.id] ?? []}
+                                          attached={studentSubmission?.proofs_detail?.[item.id]}
+                                          canReview={canGrade && !gradeUnavailable}
+                                          onToggle={(proof) => void handleReviewProof(proof.id, proof.status !== "Đã duyệt")}
+                                          onRemove={(proof) => {
+                                            if (confirm("Xóa minh chứng " + proof.title + "?")) void handleReviewProof(proof.id, null);
+                                          }}
+                                        />
                                       </td>
                                       <td className="py-3 px-1 sm:px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
                                         {svVal === null ? "—" : `${svVal} đ`}
                                       </td>
                                       <td className="py-3 px-1 sm:px-3 text-center align-top pt-3">
-                                        <div className="flex flex-col items-center">
-                                          {gradeUnavailable ? <span>{classVal === null ? "—" : `${classVal} đ`}</span> : <input
-                                            type="number"
-                                            disabled={item.fixedScore !== undefined || savingReview}
-                                            min="0"
-                                            step="any"
-                                            value={classVal ?? 0}
-                                            onChange={(e) => {
-                                              const val = Math.max(0, Number(e.target.value) || 0);
-                                              setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
-                                              setScoreSaveSuccess(false);
-                                            }}
-                                            className="w-12 sm:w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none"
-                                          />}
+                                        <div className="flex flex-col items-center gap-1">
+                                          {gradeUnavailable || item.fixedScore !== undefined ? <span>{classVal === null ? "—" : `${classVal} đ`}</span> : (
+                                            <>
+                                              <input
+                                                type="number"
+                                                inputMode="decimal"
+                                                disabled={savingReview}
+                                                min="0"
+                                                step="any"
+                                                aria-label={`Điểm cộng thêm cho tiêu chí ${criterionCode(item.id)}`}
+                                                placeholder={proofVal > 0 ? String(proofVal) : "0"}
+                                                value={extraVal > 0 ? extraVal : ""}
+                                                onChange={(e) => {
+                                                  const val = Math.max(0, Number(e.target.value) || 0);
+                                                  setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
+                                                  setScoreSaveSuccess(false);
+                                                }}
+                                                className="w-14 sm:w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none placeholder:font-semibold placeholder:text-slate-300"
+                                              />
+                                              {proofVal > 0 && <span className="whitespace-nowrap text-[10px] font-semibold text-teal-700">Minh chứng +{proofVal} đ</span>}
+                                              {totalVal > 0 && <span className="whitespace-nowrap text-[10px] text-slate-500">Tổng {totalVal} đ</span>}
+                                            </>
+                                          )}
                                         </div>
                                       </td>
                                     </tr>

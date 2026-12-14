@@ -703,7 +703,7 @@ export default function CongDRLPage() {
         points: evidencePoints,
         image: await storeProofImages(proofUrl),
         source: scoredProofSource,
-        status: "Chờ duyệt",
+        status: "Đã duyệt",
         created_at: new Date().toISOString(),
       };
 
@@ -715,7 +715,7 @@ export default function CongDRLPage() {
         type: "success",
         title: "Nộp minh chứng thành công",
         message: evidencePoints > 0
-          ? `Minh chứng đã xuất hiện ở mục ${newProof.category_code} trong phiếu ĐRL và được tính ${evidencePoints} điểm đề xuất.`
+          ? `Minh chứng đã xuất hiện ở mục ${newProof.category_code} trong phiếu ĐRL và được cộng tự động ${evidencePoints} điểm (không cần duyệt).`
           : `Minh chứng đã được đính kèm vào mục ${newProof.category_code} trong phiếu ĐRL.`,
         criterionId: selectedProofCriterion.id,
       });
@@ -1437,7 +1437,6 @@ export default function CongDRLPage() {
               )}
             </div>
           </div>
-          {renderStudentProofsSection(`Minh chứng sinh viên nộp (${proofs.length})`)}
           </div>
         )}
 
