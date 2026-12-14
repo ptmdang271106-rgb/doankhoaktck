@@ -19,7 +19,7 @@ function EvidenceLinks({ evidence, attached }: { evidence: Evidence[]; attached?
   return (
     <div className="space-y-1">
       {evidence.map((proof) => (
-        <div key={proof.id} className="text-xs">
+        <div key={proof.id} className="text-xs [overflow-wrap:anywhere]">
           <span className="font-semibold text-slate-700">{proof.title}</span>
           <span className="ml-1 text-slate-500">{proof.source !== drlFormProofSource && `· ${proof.points ?? 0} đ `}· {proof.status || "Chờ duyệt"}</span>
         </div>
@@ -70,15 +70,15 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
       onClose={(event) => { if (event.target === event.currentTarget) onClose(); }}
       className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-5xl overflow-y-auto rounded-2xl border border-slate-200 bg-white text-slate-800 shadow-2xl backdrop:bg-slate-950/60"
     >
-      <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white p-4">
-        <div>
+      <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white p-4 sm:items-center">
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <h2 id={heading} className="text-base font-bold text-[#004A52]">Chi tiết phiếu điểm rèn luyện</h2>
           <p className="mt-1 text-xs text-slate-600">
             {detail && <strong className="mr-2 text-slate-800">{detail.score.name}</strong>}
             {mssv} · Chi đoàn {branch}
           </p>
         </div>
-        <button type="button" onClick={() => dialog.current?.close()} className="shrink-0 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#007A87]">Đóng</button>
+        <button type="button" onClick={() => dialog.current?.close()} className="shrink-0 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#007A87] max-sm:min-h-11">Đóng</button>
       </header>
 
       <div className="space-y-4 p-4">
@@ -100,8 +100,8 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
             {DRL_SECTIONS_FULL.map((section) => (
               <section key={section.id} className="overflow-hidden rounded-xl border border-slate-200">
                 <h3 className="bg-slate-100 p-3 text-xs font-bold text-[#004A52]">{section.title} · Tối đa {section.maxPoints} đ</h3>
-                <div className="overflow-x-auto">
-                  <table className="min-w-[590px] w-full text-left text-xs">
+                <div className="p-2 md:overflow-x-auto md:p-0">
+                  <table className="staff-responsive-table w-full text-left text-xs md:min-w-[590px]">
                     <thead className="bg-slate-50 text-slate-600">
                       <tr>
                         <th className="w-5/12 p-2">Tiêu chí</th>
@@ -116,14 +116,14 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
                           : detail.submission?.scores_detail?.[item.id] ?? "—";
                         const branchScore = detail.score.details?.[item.id] ?? "—";
                         return (
-                          <tr key={item.id} className={`align-top ${Number(selfScore) > 0 || Number(branchScore) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
-                            <td className="p-2">
-                              <div className="font-semibold text-slate-800">{criterionCode(item.id)} ? {item.title}</div>
+                          <tr key={item.id} className={`align-top ${Math.abs(Number(selfScore)) > 0 || Math.abs(Number(branchScore)) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
+                            <td className="p-2" data-full-row="true">
+                              <div className="font-semibold text-slate-800">{criterionCode(item.id)} · {item.title}</div>
                               {item.subtext && <div className="mt-1 text-[11px] text-slate-500">{item.subtext}</div>}
                             </td>
-                            <td className="p-2 text-center tabular-nums">{selfScore}</td>
-                            <td className="p-2 text-center font-bold tabular-nums">{branchScore}</td>
-                            <td className="p-2">
+                            <td className="p-2 text-center tabular-nums" data-label="Tự chấm">{selfScore}</td>
+                            <td className="p-2 text-center font-bold tabular-nums" data-label="Chi đoàn chấm">{branchScore}</td>
+                            <td className="p-2" data-label="Minh chứng" data-full-row="true">
                               <EvidenceLinks
                                 evidence={proofsByCode.get(criterionCode(item.id)) ?? []}
                                 attached={detail.submission?.proofs_detail?.[item.id]}

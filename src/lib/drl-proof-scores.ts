@@ -1,3 +1,5 @@
+import { DRL_ITEMS_BY_ID, type DRLCriterionItem } from "./drl-criteria";
+
 export const drlFormProofSource = "Phiếu đánh giá ĐRL";
 export const scoredProofSource = "Hoạt động ngoài khoa";
 
@@ -31,20 +33,25 @@ export function groupProofsByCriterion<T extends { category_code?: unknown }>(
   return grouped;
 }
 
-export function criterionScore(proofPoints: number, extraPoints: number) {
-  return Math.max(0, proofPoints) + Math.max(0, extraPoints);
+export function criterionScore(item: DRLCriterionItem, proofPoints: number, extraPoints: number) {
+  return Math.max(0, proofPoints) + (item.allowDeduction ? extraPoints : Math.max(0, extraPoints));
 }
 
 export function readExtraPoints(
   savedScores: Record<string, unknown> | undefined,
   proofPoints: Record<string, number>,
-  { restoreSubmittedTotals = false }: { restoreSubmittedTotals?: boolean } = {},
+  { restoreSubmittedTotals = false, preserveBranchTotals = false }: { restoreSubmittedTotals?: boolean; preserveBranchTotals?: boolean } = {},
 ): Record<string, number> {
-  const savedExtra = savedScores?.extraPoints;
-  const values = !restoreSubmittedTotals && savedExtra && typeof savedExtra === "object" ? savedExtra : savedScores;
+  const rawExtra = savedScores?.extraPoints;
+  const savedExtra = rawExtra && typeof rawExtra === "object" ? rawExtra as Record<string, unknown> : undefined;
+  const values = (!restoreSubmittedTotals && savedExtra) || savedScores;
   return Object.fromEntries(Object.entries(values || {}).flatMap(([itemId, value]) => {
-    if (typeof value !== "number" || !Number.isFinite(value)) return [];
-    return [[itemId, Math.max(0, value - (values === savedExtra ? 0 : proofPoints[itemId] ?? 0))]];
+    const item = DRL_ITEMS_BY_ID.get(itemId);
+    if (!item || item.fixedScore !== undefined || typeof value !== "number" || !Number.isFinite(value)) return [];
+    const delta = value - (values === savedExtra ? 0 : proofPoints[itemId] ?? 0);
+    const deduction = savedExtra?.[itemId];
+    if (item.allowDeduction && typeof deduction === "number" && Number.isFinite(deduction) && deduction < 0) return [[itemId, deduction]];
+    return [[itemId, item.allowDeduction && (preserveBranchTotals || value < 0) ? delta : Math.max(0, delta)]];
   }));
 }
 

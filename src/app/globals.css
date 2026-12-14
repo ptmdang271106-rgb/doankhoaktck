@@ -39,10 +39,6 @@ iframe {
 }
 
 @media (max-width: 639px) {
-  body {
-    min-width: 320px;
-  }
-
   main,
   header,
   footer,

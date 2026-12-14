@@ -371,7 +371,7 @@ export async function changeBranchReview(input: {
       for (const item of section.items) {
         if (item.fixedScore !== undefined) continue;
         const value = input.scores?.[item.id] ?? 0;
-        if (!Number.isFinite(value) || value < 0) return { error: "Điểm tiêu chí không hợp lệ." };
+        if (typeof value !== "number" || readDrlScore(value, item.allowDeduction) === null) return { error: "Điểm tiêu chí không hợp lệ." };
       }
     }
     Object.assign(details, getDrlBranchScores(input.scores, submission.scores_detail));

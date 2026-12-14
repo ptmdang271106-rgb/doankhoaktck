@@ -88,7 +88,7 @@ export default function StudentProofReview({ proofs, canReview, onToggle, onRemo
     <section aria-label="Minh chứng sinh viên nộp">
       <h3 className="mb-2 text-xs font-bold uppercase text-slate-700">Minh chứng sinh viên nộp ({proofs.length})</h3>
       {proofs.length ? (
-        <ul className="max-h-[min(55dvh,32rem)] space-y-2 overflow-y-auto rounded-xl pr-1" tabIndex={0} aria-label="Danh sách minh chứng">
+        <ul className="space-y-2 rounded-xl md:max-h-[min(55dvh,32rem)] md:overflow-y-auto md:pr-1" tabIndex={0} aria-label="Danh sách minh chứng">
           {proofs.map((proof) => {
             const approved = proof.status === "Đã duyệt";
             const autoCounted = proof.source === scoredProofSource || isEventAttendanceProof(proof.source);

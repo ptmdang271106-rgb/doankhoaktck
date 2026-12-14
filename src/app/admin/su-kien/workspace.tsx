@@ -190,7 +190,7 @@ export default function EventAttendanceWorkspace({ events, initialEvent }: { eve
               ))}
             </div>
             <div className="overflow-x-auto">
-              <table className="staff-responsive-table w-full min-w-[600px] text-left text-sm">
+              <table className="staff-responsive-table w-full text-left text-sm md:min-w-[600px]">
                 <thead className="bg-slate-100"><tr>
                   {["MSSV", "Họ và tên", "Lớp", "Trạng thái", "Giờ điểm danh"].map((label) => <th key={label} scope="col" className="p-2">{label}</th>)}
                 </tr></thead>

@@ -10,10 +10,10 @@ type ScoreRecord = {
   final_score?: unknown;
 };
 
-export function readDrlScore(value: unknown): number | null {
+export function readDrlScore(value: unknown, allowNegative = false): number | null {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const score = Number(value);
-  return Number.isFinite(score) && score >= 0 ? score : null;
+  return Number.isFinite(score) && (allowNegative || score >= 0) ? score : null;
 }
 
 function normalizeDrlStatus(value: unknown) {

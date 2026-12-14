@@ -12,11 +12,12 @@ import { supabase } from "@/lib/supabase";
 import { CriterionEvidence } from "../StudentProofReview";
 import { searchStudents } from "@/lib/student-search";
 import { DRLStatusBadge, getDRLStatus, getDRLWorkflowStatus } from "@/components/DRLStatusBadge";
-import { criterionCode, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
+import { criterionCode, DRL_ITEMS_BY_ID, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlSectionScore, getDrlTotalScore } from "@/lib/drl-criteria";
 import { criterionProofPoints, criterionScore, groupProofsByCriterion, readExtraPoints } from "@/lib/drl-proof-scores";
 import { getDRLScoreSummary, readDrlScore } from "@/lib/drl-status";
 import { getEventQr } from "@/lib/event-qr";
 import CriterionReview from "./CriterionReview";
+import CriterionScoreInput from "./CriterionScoreInput";
 import StaffWorkspace, { WorkspaceStats, type StaffNavItem } from "../StaffWorkspace";
 
 const itemIdsByCode = new Map(DRL_SECTIONS_FULL.flatMap((section) =>
@@ -546,7 +547,7 @@ export default function ChiDoanDashboard() {
         setSubmissionsMap((previous) => ({ ...previous, [`${st.mssv}_${reviewSemester}`]: sub }));
         const proofPoints = criterionProofPoints(loadedProofs, itemIdsByCode);
         const savedGrade = sub.branch_scores_detail && typeof sub.branch_scores_detail === "object"
-          ? readExtraPoints(sub.branch_scores_detail, proofPoints)
+          ? readExtraPoints(sub.branch_scores_detail, proofPoints, { preserveBranchTotals: true })
           : readExtraPoints(sub.scores_detail ?? {}, proofPoints);
         setOfficerScores(getDRLStatus(sub) === "Đã nộp" ? savedGrade : {});
         setRejectedCriteria(readRejectedCriteria(sub.branch_scores_detail));
@@ -586,13 +587,14 @@ export default function ChiDoanDashboard() {
   const combinedOfficerScores = Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) =>
     section.items.map((item) => [
       item.id,
-      rejectedCriteria[item.id] ? 0 : criterionScore(studentProofPoints[item.id] ?? 0, officerScores[item.id] ?? 0),
+      rejectedCriteria[item.id] ? 0 : criterionScore(item, studentProofPoints[item.id] ?? 0, officerScores[item.id] ?? 0),
     ] as const)
   ));
   const baseReviewScores = gradeUnavailable ? savedBranchDetails : getDrlBranchScores(combinedOfficerScores, studentSubmission?.scores_detail);
   const reviewScores: Record<string, number> | null = baseReviewScores
     ? Object.fromEntries(Object.entries(baseReviewScores).flatMap(([itemId, value]) => {
-      const score = readDrlScore(value);
+      const item = DRL_ITEMS_BY_ID.get(itemId);
+      const score = item ? readDrlScore(value, item.allowDeduction) : null;
       return score === null ? [] : [[itemId, rejectedCriteria[itemId] ? 0 : score] as const];
     }))
     : null;
@@ -699,7 +701,7 @@ export default function ChiDoanDashboard() {
             )}
             {activeSection === "members" && (
               <section className="rounded-2xl border border-slate-200 bg-white p-5">
-                <h2 className="font-bold text-[#004A52]">Đoàn viên chi đoàn {currentOfficer.studentClass}</h2>
+                <h2 className="font-bold text-[#004A52]">Đoàn viên Chi đoàn {currentOfficer.studentClass}</h2>
                 <ul className="mt-4 grid gap-2 text-sm sm:grid-cols-2 xl:grid-cols-3">
                   {studentsInClass.map((student) => <li className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3" key={student.mssv}>
                     <strong className="block">{student.full_name}</strong>
@@ -799,7 +801,7 @@ export default function ChiDoanDashboard() {
               </div>
 
               <div className="overflow-auto sm:max-h-96 sm:rounded-xl sm:border sm:border-slate-200">
-                <table className="staff-responsive-table w-full min-w-[440px] text-left text-xs">
+                <table className="staff-responsive-table w-full text-left text-xs md:min-w-[440px]">
                   <thead className="sticky top-0 bg-slate-100 text-[11px] text-slate-600">
                     <tr><th className="px-3 py-2.5">MSSV</th><th className="px-3 py-2.5">Họ và tên</th><th className="px-3 py-2.5">Trạng thái</th><th className="px-3 py-2.5">Thời gian</th></tr>
                   </thead>
@@ -873,7 +875,6 @@ export default function ChiDoanDashboard() {
                 <option value="Chưa nộp">Chưa nộp ({chuaNopCount})</option>
                 <option value="Đã nộp">Đã nộp phiếu ({daNopCount - branchApprovedCount - savedGradeCount})</option>
                 <option value="Chi đoàn đã chấm">Chi đoàn đã chấm ({savedGradeCount})</option>
-                <option value="BCH Chi đoàn đã duyệt">BCH Chi đoàn đã duyệt ({branchApprovedCount})</option>
                 <option value="BTV Đoàn khoa đã duyệt">BTV Đoàn khoa đã duyệt ({daDuyetCount})</option>
               </select>
             </div>
@@ -885,7 +886,6 @@ export default function ChiDoanDashboard() {
                 { id: "Chưa nộp", label: "Chưa nộp", count: chuaNopCount },
                 { id: "Đã nộp", label: "Đã nộp", count: daNopCount - branchApprovedCount - savedGradeCount },
                 { id: "Chi đoàn đã chấm", label: "Chi đoàn đã chấm", count: savedGradeCount },
-                { id: "BCH Chi đoàn đã duyệt", label: "BCH Chi đoàn đã duyệt", count: branchApprovedCount },
                 { id: "BTV Đoàn khoa đã duyệt", label: "BTV Đoàn khoa đã duyệt", count: daDuyetCount },
               ].map(item => (
                 <button
@@ -940,7 +940,7 @@ export default function ChiDoanDashboard() {
                       }`}
                     >
                       <span className="min-w-0 flex-1">
-                        <span className="block font-bold text-slate-800 truncate">{st.full_name}</span>
+                        <span className="block font-bold text-slate-800 [overflow-wrap:anywhere] lg:truncate">{st.full_name}</span>
                         <span className="block text-slate-500 font-mono text-[11px] mt-0.5">{st.mssv} - {st.student_class}</span>
                       </span>
                       <DRLStatusBadge status={stStatus} size="sm" />
@@ -1003,7 +1003,7 @@ export default function ChiDoanDashboard() {
 
                   <div className="space-y-6 lg:max-h-[500px] lg:overflow-y-auto lg:pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
-                      const secScore = reviewScores && section.items.some((item) => readDrlScore(reviewScores[item.id]) !== null)
+                      const secScore = reviewScores && section.items.some((item) => reviewScores[item.id] !== undefined)
                         ? getDrlSectionScore(section, reviewScores) : null;
                       return (
                         <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
@@ -1025,15 +1025,15 @@ export default function ChiDoanDashboard() {
                               </thead>
                               <tbody className="block sm:table-row-group">
                                 {section.items.map((item) => {
-                                  const svVal = readDrlScore(studentSubmission?.scores_detail?.[item.id]);
-                                  const classVal = readDrlScore(reviewScores?.[item.id]);
+                                  const svVal = readDrlScore(studentSubmission?.scores_detail?.[item.id], item.allowDeduction);
+                                  const classVal = reviewScores?.[item.id] ?? null;
                                   const proofVal = studentProofPoints[item.id] ?? 0;
                                   const extraVal = officerScores[item.id] ?? 0;
                                   const rejected = Boolean(rejectedCriteria[item.id]);
-                                  const totalVal = rejected ? 0 : criterionScore(proofVal, extraVal);
+                                  const totalVal = rejected ? 0 : criterionScore(item, proofVal, extraVal);
 
                                   return (
-                                    <tr key={item.id} className={`grid grid-cols-2 gap-2 border-b border-slate-100 p-3 last:border-b-0 sm:table-row sm:gap-0 sm:border-0 sm:p-0 ${rejected ? "bg-red-50" : Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
+                                    <tr key={item.id} className={`grid grid-cols-2 gap-2 border-b border-slate-100 p-3 last:border-b-0 sm:table-row sm:gap-0 sm:border-0 sm:p-0 ${rejected ? "bg-red-50" : (svVal ?? 0) !== 0 || (classVal ?? 0) !== 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
                                       <td className="col-span-2 block min-w-0 text-slate-700 sm:table-cell sm:py-3 sm:px-3">
                                         <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                         <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.fixedScore === undefined ? item.subtext : !gradeUnavailable ? "Điểm cố định" : ""}</span>
@@ -1093,24 +1093,20 @@ export default function ChiDoanDashboard() {
                                         <div className="flex flex-col items-start gap-1 sm:items-center">
                                           {gradeUnavailable || rejected || item.fixedScore !== undefined ? <span>{classVal === null ? "—" : `${classVal} đ`}</span> : (
                                             <>
-                                              <input
-                                                type="number"
-                                                inputMode="decimal"
+                                              <CriterionScoreInput
+                                                item={item}
                                                 disabled={savingReview}
-                                                min="0"
-                                                step="any"
-                                                aria-label={`Điểm cộng thêm cho tiêu chí ${criterionCode(item.id)}`}
+                                                label={`Điểm ${item.allowDeduction ? "cộng hoặc trừ" : "cộng thêm"} cho tiêu chí ${criterionCode(item.id)}`}
                                                 placeholder={proofVal > 0 ? String(proofVal) : "0"}
-                                                value={extraVal > 0 ? extraVal : ""}
-                                                onChange={(e) => {
-                                                  const val = Math.max(0, Number(e.target.value) || 0);
+                                                value={extraVal !== 0 ? extraVal : ""}
+                                                onScore={(val) => {
                                                   setOfficerScores((prev) => ({ ...prev, [item.id]: val }));
                                                   setScoreSaveSuccess(false);
                                                 }}
                                                 className="w-14 sm:w-16 border border-slate-300 rounded-lg py-1.5 text-center font-bold text-[#EE6425] outline-none placeholder:font-semibold placeholder:text-slate-300"
                                               />
                                               {proofVal > 0 && <span className="whitespace-nowrap text-[10px] font-semibold text-teal-700">Minh chứng +{proofVal} đ</span>}
-                                              {totalVal > 0 && <span className="whitespace-nowrap text-[10px] text-slate-500">Tổng {totalVal} đ</span>}
+                                              {(totalVal !== 0 || extraVal !== 0) && <span className="whitespace-nowrap text-[10px] text-slate-500">Tổng {totalVal} đ</span>}
                                             </>
                                           )}
                                         </div>
@@ -1218,7 +1214,7 @@ export default function ChiDoanDashboard() {
                 <p className="text-xs font-black uppercase tracking-wide text-emerald-700">Điểm danh realtime</p>
                 <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
               </div>
-              <p className="mt-1 truncate text-sm font-black text-[#004A52]">{realtimeCheckinNotice.fullName}</p>
+              <p className="mt-1 text-sm font-black text-[#004A52] sm:truncate">{realtimeCheckinNotice.fullName}</p>
               <p className="mt-0.5 text-[11px] text-slate-500">{realtimeCheckinNotice.mssv} • {new Date(realtimeCheckinNotice.createdAt).toLocaleTimeString("vi-VN")}</p>
             </div>
             <button type="button" onClick={() => setRealtimeCheckinNotice(null)} className="flex h-7 w-7 items-center justify-center rounded-lg text-lg text-slate-400 hover:bg-slate-100">×</button>
@@ -1268,7 +1264,7 @@ export default function ChiDoanDashboard() {
                     <div key={row.mssv} className="flex items-center gap-3 rounded-xl border border-emerald-100 bg-white p-3 shadow-sm">
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-black text-emerald-700">{index + 1}</span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-black text-slate-700">{row.fullName}</p>
+                        <p className="text-xs font-black text-slate-700 sm:truncate">{row.fullName}</p>
                         <p className="mt-0.5 font-mono text-[10px] text-[#007A87]">{row.mssv}</p>
                       </div>
                       <time className="shrink-0 text-[10px] font-semibold text-slate-400">{new Date(row.checkedAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>

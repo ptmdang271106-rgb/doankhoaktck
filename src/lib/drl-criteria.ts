@@ -12,6 +12,7 @@ export interface DRLCriterionItem {
   subtext: string;
   suggestedProofPoints: number;
   fixedScore?: number;
+  allowDeduction?: boolean;
   guide?: string;
   inputType?: "number" | "boolean";
   unit?: string;
@@ -64,8 +65,8 @@ const BASE_DRL_SECTIONS_FULL: DRLSection[] = [
     title: "III. Đánh giá về ý thức tham gia các hoạt động chính trị, xã hội, văn hóa, văn nghệ, thể thao...",
     maxPoints: 20,
     items: [
-      { id: "3_1", title: "1. Hoạt động bắt buộc do Khoa hoặc Trường tổ chức", subtext: "Tham gia: +3 đ/lần | Vắng không lý do: -3 đ/lần", suggestedProofPoints: 3 },
-      { id: "3_2", title: "2. Đại hội Chi Đoàn/Chi Hội; sinh hoạt Chi Đoàn/Chi Hội", subtext: "Tham gia: +3 đ/lần | Vắng không lý do: -3 đ/lần", suggestedProofPoints: 3 },
+      { id: "3_1", title: "1. Hoạt động bắt buộc do Khoa hoặc Trường tổ chức", subtext: "Tham gia: +3 đ/lần | Vắng không lý do: -3 đ/lần", suggestedProofPoints: 3, allowDeduction: true },
+      { id: "3_2", title: "2. Đại hội Chi Đoàn/Chi Hội; sinh hoạt Chi Đoàn/Chi Hội", subtext: "Tham gia: +3 đ/lần | Vắng không lý do: -3 đ/lần", suggestedProofPoints: 3, allowDeduction: true },
       { id: "3_3", title: "3. Báo cáo chuyên đề do Trường tổ chức trực tiếp hoặc trực tuyến", subtext: "Cổ vũ: 1đ | BTC: 2đ | Tham gia: 4 đ/lần", suggestedProofPoints: 4 },
       { id: "3_4", title: "4. Hoạt động ngoại khóa hoặc các cuộc thi do CLB, Khoa, Trường tổ chức", subtext: "Cổ vũ: 1đ | BTC: 2đ | Tham gia: 3đ | Giải: 4 đến 7 đ/lần", suggestedProofPoints: 7 },
       { id: "3_5", title: "5. Hoạt động ngoại khóa hoặc các cuộc thi từ cấp Thành phố trở lên", subtext: "Cổ vũ: 1đ | BTC: 3đ | Tham gia: 4đ | Giải: 5 đến 8 đ/lần", suggestedProofPoints: 8 },
@@ -86,7 +87,7 @@ const BASE_DRL_SECTIONS_FULL: DRLSection[] = [
     title: "IV. Đánh giá về ý thức công dân trong quan hệ cộng đồng",
     maxPoints: 25,
     items: [
-      { id: "4_1", title: "1. Chấp hành luật pháp, quy định Nhà nước và không có thông báo công an", subtext: "Chấp hành tốt: +10đ | Có văn bản thông báo vi phạm từ công an: -5 đ/lần", suggestedProofPoints: 10 },
+      { id: "4_1", title: "1. Chấp hành luật pháp, quy định Nhà nước và không có thông báo công an", subtext: "Chấp hành tốt: +10đ | Có văn bản thông báo vi phạm từ công an: -5 đ/lần", suggestedProofPoints: 10, allowDeduction: true },
       { id: "4_2", title: "2. Giúp đỡ người yếu thế được ghi nhận bằng văn bản", subtext: "Cấp xã, phường hoặc cấp trường trở lên: 5 đ/lần", suggestedProofPoints: 5 },
       { id: "4_3", title: "3. Khen thưởng về tham gia các hoạt động xã hội ngoài trường", subtext: "Ghi nhận bằng văn bản từ cấp xã/trường trở lên: 5 đ/lần", suggestedProofPoints: 5 },
       { id: "4_4", title: "4. Giao lưu chương trình 'Giao lưu các câu lạc bộ, đội, nhóm trực thuộc'", subtext: "Tham gia: 3đ | Ban tổ chức: 5 đ/lần", suggestedProofPoints: 5 },
@@ -137,11 +138,12 @@ export const DRL_SECTIONS_FULL: DRLSection[] = BASE_DRL_SECTIONS_FULL.map((secti
       const fields = section.id === "sec2" ? { ...item, fixedScore: 5 } : item;
       const criterion = evaluationCriteria.get(item.id);
       if (!criterion) return fields;
+      const guide = fields.fixedScore === undefined ? criterion.guide : `Điểm cố định ${fields.fixedScore} đ.`;
       return {
         ...fields,
         title: criterion.content,
-        subtext: criterion.guide.replace(/\s*\n\s*/g, " | "),
-        guide: criterion.guide,
+        subtext: guide.replace(/\s*\n\s*/g, " | "),
+        guide,
         inputType: criterion.type,
         unit: criterion.unit,
       };
@@ -150,9 +152,16 @@ export const DRL_SECTIONS_FULL: DRLSection[] = BASE_DRL_SECTIONS_FULL.map((secti
 });
 
 
-export const DRL_FIXED_SCORES = Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) =>
-  section.items.flatMap((item) => item.fixedScore === undefined ? [] : [[item.id, item.fixedScore]])
+export const DRL_ITEMS_BY_ID = new Map(DRL_SECTIONS_FULL.flatMap((section) =>
+  section.items.map((item) => [item.id, item] as const),
 ));
+
+export function readDrlCriterionInput(item: DRLCriterionItem, text: string) {
+  const value = text.trim().replace("−", "-").replace(",", ".");
+  if (!value) return 0;
+  if (item.allowDeduction && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+  return readDrlScore(value, item.allowDeduction);
+}
 
 export function getDrlSectionScore(section: DRLSection, scores: Readonly<Record<string, number>>) {
   const rawSum = section.items.reduce((sum, item) => sum + (Number(scores[item.id]) || 0), 0);
@@ -160,12 +169,12 @@ export function getDrlSectionScore(section: DRLSection, scores: Readonly<Record<
 }
 
 export function getDrlTotalScore(scores: Readonly<Record<string, number>>) {
-  return DRL_SECTIONS_FULL.reduce((total, section) => total + getDrlSectionScore(section, scores), 0);
+  return Math.max(0, DRL_SECTIONS_FULL.reduce((total, section) => total + getDrlSectionScore(section, scores), 0));
 }
 
 export function getDrlBranchScores(entered: Record<string, unknown> | null | undefined, submitted: Record<string, unknown> | null | undefined) {
   return Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [
     item.id,
-    readDrlScore(item.fixedScore === undefined ? entered?.[item.id] : submitted?.[item.id]) ?? 0,
+    readDrlScore(item.fixedScore === undefined ? entered?.[item.id] : submitted?.[item.id], item.allowDeduction) ?? 0,
   ])));
 }

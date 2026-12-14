@@ -155,7 +155,7 @@ export default function FacultyMembers() {
 
       {roster && (members.length ? (
         <div className="overflow-x-auto">
-          <table className="staff-responsive-table w-full min-w-96 text-left text-sm">
+          <table className="staff-responsive-table w-full text-left text-sm md:min-w-96">
             <thead className="bg-slate-50 text-xs text-slate-600"><tr>
               <th className="p-2">MSSV</th><th className="p-2">Họ tên</th><th className="p-2">Sổ Đoàn</th><th className="p-2">Thao tác</th>
             </tr></thead>
@@ -165,7 +165,7 @@ export default function FacultyMembers() {
                   <td className="p-2" data-label="MSSV">{member.mssv}</td>
                   <td className="p-2 font-semibold" data-label="Họ tên">{member.full_name}</td>
                   <td className="p-2" data-label="Sổ Đoàn">{member.so_doan || "—"}</td>
-                  <td className="space-x-3 whitespace-nowrap p-2 text-xs font-bold">
+                  <td className="space-x-3 whitespace-nowrap p-2 text-xs font-bold" data-label="Thao tác">
                     <button type="button" disabled={busy} onClick={() => edit(member)} className="text-[#007A87]">Sửa</button>
                     <button type="button" disabled={busy} onClick={() => {
                       if (confirm(`Xóa đoàn viên ${member.full_name} (${member.mssv}) khỏi danh sách?`)) {

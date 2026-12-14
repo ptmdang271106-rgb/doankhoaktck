@@ -7,6 +7,7 @@ import { criterionCode, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlTotalScore 
 import { readDrlScore } from "@/lib/drl-status";
 import { getProofCriterionId } from "@/lib/drl-proof-scores";
 import { changeBranchReview, getBranchCriterionReview } from "../branch-actions";
+import CriterionScoreInput from "./CriterionScoreInput";
 
 type Review = NonNullable<Awaited<ReturnType<typeof getBranchCriterionReview>>["data"]>;
 type ScoreEdits = Record<string, Record<string, number>>;
@@ -105,7 +106,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
             const storedRejected = (currentScores as { __rejected?: unknown } | null | undefined)?.__rejected;
             const rejected = Array.isArray(storedRejected)
               ? storedRejected.filter((itemId): itemId is string =>
-                typeof itemId === "string" && !(Number(changes[itemId]) > 0))
+                typeof itemId === "string" && (changes[itemId] === undefined || changes[itemId] === 0))
               : [];
             const result = await changeBranchReview({
               action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores, rejected,
@@ -178,7 +179,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
               const status = getDRLStatus(submission);
               const selfScore = status === "Chưa nộp" ? 0 : Number(submission?.scores_detail?.[item.id]) || 0;
               const editedScore = edits[student.mssv]?.[item.id];
-              const storedGrade = readDrlScore(submission?.branch_scores_detail?.[item.id]);
+              const storedGrade = readDrlScore(submission?.branch_scores_detail?.[item.id], item.allowDeduction);
               const editable = canGrade && status === "Đã nộp";
               const grade = status === "Chưa nộp" ? 0 : editable
                 ? editedScore ?? (item.fixedScore === undefined ? storedGrade ?? selfScore : selfScore)
@@ -189,9 +190,9 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
               const links = [submission?.proofs_detail?.[item.id], ...proofs.map((proof) => proof.image)].filter(Boolean).join("\n");
               return { student, status, selfScore, grade, editedScore, proofs, links, rowKey, decision };
             });
-            const scoredCount = rows.filter((row) => row.selfScore > 0).length;
+            const scoredCount = rows.filter((row) => row.selfScore !== 0).length;
             const visibleRows = showAll ? rows : rows.filter((row) =>
-              row.selfScore > 0 || (row.grade ?? 0) > 0 || row.editedScore !== undefined || row.decision || row.links || row.proofs.length,
+              row.selfScore !== 0 || (row.grade ?? 0) !== 0 || row.editedScore !== undefined || row.decision || row.links || row.proofs.length,
             );
             return (
               <details key={item.id} open={openItem === item.id} className="staff-disclosure rounded-xl border border-slate-200">
@@ -218,7 +219,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                     {!visibleRows.length && <p className="py-2 text-sm text-slate-600">Chưa có điểm hoặc minh chứng ở mục này.</p>}
                     <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg">
                       {visibleRows.map(({ student, status, selfScore, grade, proofs, links, rowKey, decision }) => (
-                        <li key={student.mssv} className={`grid gap-2 px-3 py-2 sm:grid-cols-[minmax(8rem,1fr)_minmax(8rem,1fr)_auto] sm:items-start ${selfScore > 0 || (grade ?? 0) > 0 ? "bg-emerald-50" : "bg-slate-50"}`}>
+                        <li key={student.mssv} className={`grid gap-2 px-3 py-2 sm:grid-cols-[minmax(8rem,1fr)_minmax(8rem,1fr)_auto] sm:items-start ${selfScore !== 0 || (grade ?? 0) !== 0 ? "bg-emerald-50" : "bg-slate-50"}`}>
                           <div>
                             <p className="text-sm font-bold text-slate-800">{student.full_name}</p>
                             <p className="text-xs text-slate-600">{student.mssv}{status === "Chưa nộp" && " · Chưa nộp phiếu"}</p>
@@ -234,13 +235,11 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                               : <div className="flex flex-wrap items-center gap-1.5">
                                 <label className="flex items-center gap-1 font-semibold">
                                   Chi đoàn
-                                  <input
-                                  type="number" min="0" step="any" inputMode="decimal"
-                                  aria-label={`Điểm ${criterionCode(item.id)} của ${student.full_name} (${student.mssv})`}
+                                  <CriterionScoreInput
+                                  item={item}
+                                  label={`Điểm ${criterionCode(item.id)} của ${student.full_name} (${student.mssv})`}
                                   disabled={saving} value={grade ?? 0}
-                                  onChange={(event) => {
-                                    const number = event.target.value === "" ? 0 : event.target.valueAsNumber;
-                                    if (!Number.isFinite(number) || number < 0) return;
+                                  onScore={(number) => {
                                     if (decision) {
                                       setDecisions((previous) => {
                                         const next = { ...previous };

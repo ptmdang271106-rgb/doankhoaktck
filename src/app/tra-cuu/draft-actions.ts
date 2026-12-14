@@ -2,12 +2,9 @@
 
 import { staffDatabase } from "@/lib/staff-session";
 import { currentStudentMssv, studentDraftTopic } from "@/lib/student-session";
-import { DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
+import { DRL_ITEMS_BY_ID } from "@/lib/drl-criteria";
+import { readDrlScore } from "@/lib/drl-status";
 import type { DrlDraftEdit, DrlDraftJournal } from "@/lib/drl-draft";
-
-const editableItems = new Set(DRL_SECTIONS_FULL.flatMap((section) =>
-  section.items.filter((item) => item.fixedScore === undefined).map((item) => item.id),
-));
 
 const missingJournalMessage = "Máy chủ chưa bật lịch sử bản nháp. Phiếu vẫn có thể nộp từ dữ liệu trên thiết bị này.";
 
@@ -65,11 +62,12 @@ export async function syncDrlDraft(input: {
     }
     const edits = input.edits;
     if (edits?.length) {
-      if (!Array.isArray(edits) || edits.length > 30 || edits.some((edit) =>
-        !editableItems.has(edit.itemId) || !Number.isFinite(edit.score) || edit.score < 0 ||
-        !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(edit.id) ||
-        !Number.isFinite(Date.parse(edit.at)) || !edit.base?.extraPoints || !edit.base.itemProofs || !edit.base.evidence,
-      )) return { error: "Thay đổi điểm không hợp lệ." };
+      if (!Array.isArray(edits) || edits.length > 30 || edits.some((edit) => {
+        const item = DRL_ITEMS_BY_ID.get(edit.itemId);
+        return !item || item.fixedScore !== undefined || typeof edit.score !== "number" || readDrlScore(edit.score, item.allowDeduction) === null ||
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(edit.id) ||
+          !Number.isFinite(Date.parse(edit.at)) || !edit.base?.extraPoints || !edit.base.itemProofs || !edit.base.evidence;
+      })) return { error: "Thay đổi điểm không hợp lệ." };
       const { data, error } = await staffDatabase().rpc("save_drl_draft_versions", {
         p_mssv: student, p_semester: input.semester, p_submitted_at: input.submittedAt ?? null, p_edits: edits,
       });

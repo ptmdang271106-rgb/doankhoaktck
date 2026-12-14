@@ -10,7 +10,7 @@ import { supabase } from "@/lib/supabase";
 import { ProofLinks, proofUrls } from "@/components/ProofLinks";
 import { DRLStatusBadge } from "@/components/DRLStatusBadge";
 import { getDRLScoreSummary } from "@/lib/drl-status";
-import { criterionCode, DRL_FIXED_SCORES, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, type DRLCriterionItem } from "@/lib/drl-criteria";
+import { criterionCode, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, readDrlCriterionInput, type DRLCriterionItem } from "@/lib/drl-criteria";
 import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
 import { useDrlDraftSync } from "./useDrlDraftSync";
@@ -76,7 +76,7 @@ const readStudentSubmission = (mssv: string, semesterId: string) => supabase
 function scoreCriteria(evidence: Record<string, number>, extras: Record<string, number>) {
   return Object.fromEntries(DRL_SECTIONS.flatMap((section) =>
     section.items.map((item) => [
-      item.id, item.fixedScore ?? criterionScore(evidence[item.id] ?? 0, extras[item.id] ?? 0),
+      item.id, item.fixedScore ?? criterionScore(item, evidence[item.id] ?? 0, extras[item.id] ?? 0),
     ]),
   ));
 }
@@ -336,10 +336,7 @@ export default function CongDRLPage() {
       const proofPoints = criterionProofPoints(proofData || [], itemIdsByCode, {
         includeLegacyAttachmentPoints: Boolean(draft && !draft.extraPoints),
       });
-      setExtraPoints(Object.fromEntries(
-        Object.entries(readExtraPoints(previousScores, proofPoints, { restoreSubmittedTotals: !draft }))
-          .filter(([itemId]) => !Object.hasOwn(DRL_FIXED_SCORES, itemId))
-      ));
+      setExtraPoints(readExtraPoints(previousScores, proofPoints, { restoreSubmittedTotals: !draft }));
 
       if (drlData) {
         for (const [item, value] of Object.entries(drlData.proofs_detail || {})) {
@@ -431,22 +428,22 @@ export default function CongDRLPage() {
     const additionalScore = extraPoints[item.id] ?? 0;
     const totalScore = itemScores[item.id];
     const editing = scoreInput?.itemId === item.id;
-    const displayedAdditional = editing ? Number(scoreInput.value) : 0;
-    const error = editing && displayedAdditional < 0
+    const displayedAdditional = editing ? readDrlCriterionInput(item, scoreInput.value) : 0;
+    const error = editing && !item.allowDeduction && Number(scoreInput.value) < 0
       ? "Vui lòng nhập số điểm từ 0 trở lên."
       : scoreError?.itemId === item.id ? scoreError.message : "";
 
     return (
       <>
         <input
-          type="number"
-          inputMode="decimal"
+          type={item.allowDeduction ? "text" : "number"}
+          inputMode={item.allowDeduction ? "text" : "decimal"}
           disabled={!canEditForm || loading || submittingForm}
-          min={0}
+          min={item.allowDeduction ? undefined : 0}
           step="any"
           placeholder={editing ? undefined : String(evidenceScore)}
-          value={editing ? scoreInput.value : additionalScore > 0 ? totalScore : ""}
-          aria-label={`Điểm nhập thêm cho tiêu chí ${criterionCode(item.id)}`}
+          value={editing ? scoreInput.value : additionalScore !== 0 ? totalScore : ""}
+          aria-label={`Điểm ${item.allowDeduction ? "cộng hoặc trừ" : "nhập thêm"} cho tiêu chí ${criterionCode(item.id)}`}
           aria-invalid={Boolean(error)}
           onFocus={() => {
             setScoreError(null);
@@ -455,8 +452,8 @@ export default function CongDRLPage() {
           onChange={(event) => {
             setScoreError(null);
             setScoreInput({ itemId: item.id, value: event.target.value, changed: true });
-            const score = Number(event.target.value);
-            if (event.currentTarget.validity.badInput || !Number.isFinite(score) || score < 0 || score === additionalScore) return;
+            const score = readDrlCriterionInput(item, event.target.value);
+            if (event.currentTarget.validity.badInput || score === null || score === additionalScore) return;
             markDraftDirty();
             setExtraPoints((previous) => ({ ...previous, [item.id]: score }));
             draftSync.record({
@@ -467,7 +464,7 @@ export default function CongDRLPage() {
           onBlur={(event) => {
             setScoreInput(null);
             if (!canEditForm || !editing || !scoreInput.changed) return;
-            if (event.currentTarget.validity.badInput || !Number.isFinite(displayedAdditional) || displayedAdditional < 0) {
+            if (event.currentTarget.validity.badInput || displayedAdditional === null) {
               setScoreError({ itemId: item.id, message: "Vui lòng nhập điểm hợp lệ." });
               return;
             }
@@ -481,14 +478,14 @@ export default function CongDRLPage() {
           className="h-8 w-14 rounded-lg border border-slate-300 bg-white text-center font-bold text-[#EE6425] outline-none placeholder:text-slate-400 focus:border-[#EE6425] disabled:bg-slate-100"
         />
         {error && <span role="status" className="mt-1 block max-w-32 text-[10px] font-semibold text-red-700">{error}</span>}
-        {editing && !error && additionalScore > 0 && (
+        {editing && !error && additionalScore !== 0 && (
           <span className="mt-1 block max-w-32 text-[10px] text-slate-600">
-            Đã thêm {additionalScore} đ. Nhập 0 để xóa.
+            {additionalScore < 0 ? `Đã trừ ${-additionalScore}` : `Đã thêm ${additionalScore}`} đ. Nhập 0 để xóa.
           </span>
         )}
-        {totalScore > 0 && (
+        {(totalScore !== 0 || additionalScore !== 0) && (
           <span className="mt-1 block text-[10px] font-semibold text-teal-700">
-            {evidenceScore > 0 && `Tối thiểu ${evidenceScore} đ · `}Tổng {totalScore} đ
+            {evidenceScore > 0 && `${item.allowDeduction ? "Minh chứng" : "Tối thiểu"} ${evidenceScore} đ · `}Tổng {totalScore} đ
           </span>
         )}
       </>
@@ -875,17 +872,17 @@ export default function CongDRLPage() {
             {proofs.map((p, idx) => (
               <div key={p.id || idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="font-bold text-slate-800 leading-snug">{p.title}</div>
+                  <div className="min-w-0 font-bold text-slate-800 leading-snug [overflow-wrap:anywhere]">{p.title}</div>
                   {!isDrlFormAttachment(p) && <span className="font-black text-[#EE6425] flex-shrink-0">+{p.points}đ</span>}
                 </div>
                 <div className="text-[11px] text-slate-600">{renderProofCriterion(p.source, p.category_code)}</div>
-                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
-                  <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
+                  <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
                     p.status === "Đã duyệt" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
                   }`}>
                     {p.status || "Đã ghi nhận"}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <ProofLinks value={p.image} />
                     {isSemesterOpen && (
                       <button
@@ -1172,9 +1169,9 @@ export default function CongDRLPage() {
                     <label className="block font-bold text-slate-700 mb-1">Link hình ảnh hoặc Tải file *</label>
                     <div className="flex items-center gap-2">
                       {uploadedProofCount > 0 ? (
-                        <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-700">
+                        <div className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-700 max-sm:py-1.5">
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-[11px] text-white">✓</span>
-                          <span className="truncate">Đã tải {uploadedProofCount} tệp minh chứng</span>
+                          <span className="min-w-0 [overflow-wrap:anywhere] sm:truncate">Đã tải {uploadedProofCount} tệp minh chứng</span>
                         </div>
                       ) : (
                         <input
@@ -1183,7 +1180,7 @@ export default function CongDRLPage() {
                           value={proofUrl}
                           onChange={(e) => setProofUrl(e.target.value)}
                           placeholder="Dán link minh chứng hoặc tải tệp..."
-                          className="flex-1 h-9 border border-slate-300 rounded-xl px-3 text-xs outline-none focus:border-[#EE6425]"
+                          className="min-w-0 flex-1 h-9 border border-slate-300 rounded-xl px-3 text-xs outline-none focus:border-[#EE6425]"
                         />
                       )}
                       <label className="cursor-pointer h-9 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-bold px-3 rounded-xl flex items-center justify-center transition flex-shrink-0 text-xs">
@@ -1294,7 +1291,7 @@ export default function CongDRLPage() {
                 const sectionScore = getDrlSectionScore(section, itemScores);
                 return (
                   <div key={section.id} className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-                    <div className="bg-slate-100 px-3 py-2.5 flex items-center justify-between gap-2 text-xs font-black text-[#004A52]">
+                    <div className="bg-slate-100 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-black text-[#004A52] sm:flex-nowrap">
                       <span className="leading-snug">{section.title}</span>
                       <span className="bg-white px-2.5 py-1 rounded-lg border border-slate-200 text-[#EE6425] whitespace-nowrap flex-shrink-0 text-[11px]">
                         {hasFormScores ? `${sectionScore} / ${section.maxPoints} đ` : "—"}
@@ -1330,7 +1327,7 @@ export default function CongDRLPage() {
                                         setItemProofs((prev) => ({ ...prev, [item.id]: e.target.value }));
                                       }}
                                       placeholder="Link minh chứng..."
-                                      className="flex-1 min-w-0 h-8 border border-slate-200 rounded-lg px-2.5 text-[11px] outline-none focus:border-[#EE6425] bg-slate-50/70"
+                                      className="flex-1 min-w-0 h-8 max-sm:min-h-8! border border-slate-200 rounded-lg px-2.5 text-[11px] outline-none focus:border-[#EE6425] bg-slate-50/70"
                                     />
                                     <label className="cursor-pointer h-8 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 px-2.5 rounded-lg flex items-center justify-center text-[11px] font-bold transition flex-shrink-0 whitespace-nowrap">
                                       <span>{uploadingItemId === item.id ? "..." : "Tải tệp"}</span>

@@ -2251,7 +2251,7 @@ export function AdminDashboard() {
                       }`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="font-bold text-slate-800 truncate">{st.full_name}</div>
+                        <div className="font-bold text-slate-800 [overflow-wrap:anywhere] lg:truncate">{st.full_name}</div>
                         <div className="text-slate-500 font-mono text-[11px] mt-0.5">{st.mssv} - {st.student_class}</div>
                       </div>
                       <DRLStatusBadge status={stStatus} size="sm" />
@@ -2291,7 +2291,7 @@ export function AdminDashboard() {
                   <div className="space-y-4 pt-2">
                     <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
 
-                    <div className="space-y-6 max-h-[500px] overflow-y-auto pr-2">
+                    <div className="space-y-6 lg:max-h-[500px] lg:overflow-y-auto lg:pr-2">
                       {DRL_SECTIONS_FULL.map((section) => {
                         const secScore = section.items.some((item) => selectedBranchDetails[item.id] !== undefined)
                           ? getDrlSectionScore(section, selectedBranchDetails) : null;
@@ -2304,8 +2304,8 @@ export function AdminDashboard() {
                               </span>
                             </div>
 
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left text-xs min-w-[500px]">
+                            <div className="p-2 md:overflow-x-auto md:p-0">
+                              <table className="staff-responsive-table w-full text-left text-xs md:min-w-[500px]">
                                 <thead>
                                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-[11px]">
                                     <th className="py-2.5 px-3 w-7/12">Nội dung đánh giá</th>
@@ -2319,8 +2319,8 @@ export function AdminDashboard() {
                                     const classVal = selectedBranchDetails[item.id];
 
                                     return (
-                                      <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
-                                        <td className="py-3 px-3 text-slate-700">
+                                      <tr key={item.id} className={(svVal ?? 0) !== 0 || (classVal ?? 0) !== 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
+                                        <td className="py-3 px-3 text-slate-700" data-full-row="true">
                                           <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                           <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.subtext}</span>
                                           <CriterionEvidence
@@ -2328,10 +2328,10 @@ export function AdminDashboard() {
                                             attached={studentSubmission?.proofs_detail?.[item.id]}
                                           />
                                         </td>
-                                        <td className="py-3 px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
+                                        <td className="py-3 px-2 text-center font-mono font-bold text-slate-600 align-top pt-4" data-label="SV tự chấm">
                                           {svVal === undefined ? "—" : `${svVal} đ`}
                                         </td>
-                                        <td className="py-3 px-3 text-center align-top pt-3">
+                                        <td className="py-3 px-3 text-center align-top pt-3" data-label="Lớp chấm (đ)">
                                           <div className="flex flex-col items-center">
                                             <span className="font-mono font-bold text-[#EE6425]">{classVal ?? "—"}</span>
                                           </div>
@@ -2348,7 +2348,7 @@ export function AdminDashboard() {
                     </div>
                   </div>
 
-                  <div className="sticky bottom-2 z-30 flex flex-col items-stretch justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 p-2.5 shadow-lg backdrop-blur sm:flex-row sm:items-center">
+                  <div className="flex flex-col items-stretch justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/95 p-2.5 shadow-lg backdrop-blur sm:sticky sm:bottom-2 sm:z-30 sm:flex-row sm:items-center">
                     <div className="min-w-0">
                       <span className="block text-xs font-bold text-slate-600">Điểm chi đoàn đã lưu</span>
                       <span className="text-lg font-black text-[#EE6425]">{selectedScoreSummary.branchScore === null ? "—" : `${selectedScoreSummary.branchScore} đ`}</span>
