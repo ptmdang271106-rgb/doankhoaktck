@@ -64,6 +64,7 @@ export default function ChiDoanDashboard() {
   const [studentProofs, setStudentProofs] = useState<any[]>([]);
   const [studentSubmission, setStudentSubmission] = useState<any>(null);
   const [officerScores, setOfficerScores] = useState<Record<string, number>>({});
+  const [rejectedCriteria, setRejectedCriteria] = useState<Record<string, boolean>>({});
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(false);
   const reviewRequest = useRef(0);
@@ -107,6 +108,15 @@ export default function ChiDoanDashboard() {
   const selectedScores = getDRLScoreSummary(selectedEntry, Boolean(branchReview));
   const studentProofsByCriterion = groupProofsByCriterion(studentProofs, itemIdsByCode);
   const studentProofPoints = criterionProofPoints(studentProofs, itemIdsByCode);
+  const rejectedIds = Object.keys(rejectedCriteria).filter((itemId) => rejectedCriteria[itemId]);
+
+  function readRejectedCriteria(details: unknown) {
+    const rejected = (details as { __rejected?: unknown } | null | undefined)?.__rejected;
+    return Array.isArray(rejected)
+      ? Object.fromEntries(rejected.filter((itemId): itemId is string => typeof itemId === "string").map((itemId) => [itemId, true]))
+      : {};
+  }
+
   const gradeUnavailable = branchReview
     ? "Bảng điểm đã được gửi lên BTV Đoàn khoa."
     : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
@@ -475,6 +485,7 @@ export default function ChiDoanDashboard() {
     if (criterionEdits && !window.confirm("Bỏ các điểm chỉnh theo tiêu chí chưa lưu?")) return;
     reviewRequest.current++;
     setSelectedStudent(null);
+    setRejectedCriteria({});
     setWorkflowError("");
     setCriterionEdits(false);
     setReviewMode(mode);
@@ -535,11 +546,14 @@ export default function ChiDoanDashboard() {
         setSubmissionsMap((previous) => ({ ...previous, [`${st.mssv}_${reviewSemester}`]: sub }));
         const proofPoints = criterionProofPoints(loadedProofs, itemIdsByCode);
         const savedGrade = sub.branch_scores_detail && typeof sub.branch_scores_detail === "object"
-          ? readExtraPoints(sub.branch_scores_detail, proofPoints) : {};
+          ? readExtraPoints(sub.branch_scores_detail, proofPoints)
+          : readExtraPoints(sub.scores_detail ?? {}, proofPoints);
         setOfficerScores(getDRLStatus(sub) === "Đã nộp" ? savedGrade : {});
+        setRejectedCriteria(readRejectedCriteria(sub.branch_scores_detail));
       } else {
         setStudentSubmission(null);
         setOfficerScores({});
+        setRejectedCriteria({});
       }
       focusMobileReviewElement(reviewSheetHeading);
     } catch (e) {
@@ -570,9 +584,18 @@ export default function ChiDoanDashboard() {
 
   const savedBranchDetails = selectedEntry?.branch_scores_detail ?? null;
   const combinedOfficerScores = Object.fromEntries(DRL_SECTIONS_FULL.flatMap((section) =>
-    section.items.map((item) => [item.id, criterionScore(studentProofPoints[item.id] ?? 0, officerScores[item.id] ?? 0)] as const)
+    section.items.map((item) => [
+      item.id,
+      rejectedCriteria[item.id] ? 0 : criterionScore(studentProofPoints[item.id] ?? 0, officerScores[item.id] ?? 0),
+    ] as const)
   ));
-  const reviewScores = gradeUnavailable ? savedBranchDetails : getDrlBranchScores(combinedOfficerScores, studentSubmission?.scores_detail);
+  const baseReviewScores = gradeUnavailable ? savedBranchDetails : getDrlBranchScores(combinedOfficerScores, studentSubmission?.scores_detail);
+  const reviewScores: Record<string, number> | null = baseReviewScores
+    ? Object.fromEntries(Object.entries(baseReviewScores).flatMap(([itemId, value]) => {
+      const score = readDrlScore(value);
+      return score === null ? [] : [[itemId, rejectedCriteria[itemId] ? 0 : score] as const];
+    }))
+    : null;
   const grandOfficerTotalScore = reviewScores ? getDrlTotalScore(reviewScores) : null;
 
   const handleSaveBranchScore = async () => {
@@ -584,7 +607,7 @@ export default function ChiDoanDashboard() {
     try {
       const { error } = await changeBranchReview({
         semester: reviewSemester, action: "grade", mssv: selectedStudent.mssv, scores: reviewScores,
-        submissionRevision: studentSubmission.submission_revision,
+        submissionRevision: studentSubmission.submission_revision, rejected: rejectedIds,
       });
       if (error) {
         if (request === reviewRequest.current) setScoreSaveError(error);
@@ -593,7 +616,9 @@ export default function ChiDoanDashboard() {
       const savedSubmission = {
         ...studentSubmission,
         branch_score: grandOfficerTotalScore,
-        branch_scores_detail: reviewScores,
+        branch_scores_detail: rejectedIds.length
+          ? { ...reviewScores, __rejected: rejectedIds }
+          : reviewScores,
       };
       submissionsRequest.current++;
       setSubmissionsMap((previous) => ({
@@ -955,8 +980,26 @@ export default function ChiDoanDashboard() {
                 </div>
 
                 <div className="space-y-4 pt-2">
-                  <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
-                  <p className="text-[11px] text-slate-500">Số mờ trong ô là điểm cộng từ minh chứng sinh viên đã nộp; nhập thêm điểm để cộng dồn vào mục đó.</p>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-[#004A52] uppercase">Bảng chấm điểm chi tiết (BCH Chi đoàn / Lớp chấm):</h3>
+                      <p className="text-[11px] text-slate-500">Số mờ là điểm cộng từ minh chứng sinh viên đã nộp; ô nhập là điểm cộng thêm (mặc định lấy theo điểm sinh viên tự chấm). Tổng mục = điểm minh chứng + điểm nhập. Mỗi tiêu chí mặc định được duyệt; bấm "Không duyệt" để đưa tiêu chí đó về 0 điểm.</p>
+                    </div>
+                    {!gradeUnavailable && studentSubmission && (
+                      <button
+                        type="button"
+                        disabled={savingReview}
+                        onClick={() => {
+                          setOfficerScores(readExtraPoints(studentSubmission.scores_detail ?? {}, studentProofPoints));
+                          setRejectedCriteria({});
+                          setScoreSaveSuccess(false);
+                        }}
+                        className="shrink-0 rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-[#007A87] hover:bg-teal-50 disabled:opacity-50"
+                      >
+                        Lấy điểm tự chấm
+                      </button>
+                    )}
+                  </div>
 
                   <div className="space-y-6 lg:max-h-[500px] lg:overflow-y-auto lg:pr-2">
                     {DRL_SECTIONS_FULL.map((section) => {
@@ -971,26 +1014,27 @@ export default function ChiDoanDashboard() {
                             </span>
                           </div>
 
-                          <div className="overflow-x-auto">
+                          <div className="sm:overflow-x-auto">
                             <table className="w-full text-left text-xs sm:min-w-[500px]">
-                              <thead>
+                              <thead className="hidden sm:table-header-group">
                                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-[11px]">
                                   <th className="py-2.5 px-2 sm:px-3 sm:w-7/12">Nội dung đánh giá</th>
                                   <th className="py-2.5 px-1 sm:px-2 text-center sm:w-20">SV tự chấm</th>
                                   <th className="py-2.5 px-1 sm:px-3 text-center sm:w-28 text-[#EE6425]">Lớp chấm (đ)</th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-slate-100">
+                              <tbody className="block sm:table-row-group">
                                 {section.items.map((item) => {
                                   const svVal = readDrlScore(studentSubmission?.scores_detail?.[item.id]);
                                   const classVal = readDrlScore(reviewScores?.[item.id]);
                                   const proofVal = studentProofPoints[item.id] ?? 0;
                                   const extraVal = officerScores[item.id] ?? 0;
-                                  const totalVal = criterionScore(proofVal, extraVal);
+                                  const rejected = Boolean(rejectedCriteria[item.id]);
+                                  const totalVal = rejected ? 0 : criterionScore(proofVal, extraVal);
 
                                   return (
-                                    <tr key={item.id} className={Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}>
-                                      <td className="py-3 px-2 sm:px-3 text-slate-700">
+                                    <tr key={item.id} className={`grid grid-cols-2 gap-2 border-b border-slate-100 p-3 last:border-b-0 sm:table-row sm:gap-0 sm:border-0 sm:p-0 ${rejected ? "bg-red-50" : Number(svVal) > 0 || Number(classVal) > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
+                                      <td className="col-span-2 block min-w-0 text-slate-700 sm:table-cell sm:py-3 sm:px-3">
                                         <span className="font-bold block text-slate-800 leading-snug">{item.title}</span>
                                         <span className="block text-[11px] italic text-slate-500 mt-1 leading-relaxed">{item.fixedScore === undefined ? item.subtext : !gradeUnavailable ? "Điểm cố định" : ""}</span>
                                         <CriterionEvidence
@@ -1002,13 +1046,52 @@ export default function ChiDoanDashboard() {
                                             if (confirm("Xóa minh chứng " + proof.title + "?")) void handleReviewProof(proof.id, null);
                                           }}
                                         />
+                                        {!gradeUnavailable && (
+                                          <div className="mt-2 flex flex-wrap items-center gap-1.5 sm:flex-nowrap" role="group" aria-label={`Duyệt tiêu chí ${criterionCode(item.id)}`}>
+                                            <span className="w-full text-[10px] font-semibold uppercase tracking-wide text-slate-400 sm:w-auto">Quyết định:</span>
+                                            <button
+                                              type="button"
+                                              aria-pressed={!rejected}
+                                              disabled={savingReview}
+                                              onClick={() => {
+                                                setRejectedCriteria((previous) => {
+                                                  const next = { ...previous };
+                                                  delete next[item.id];
+                                                  return next;
+                                                });
+                                                setScoreSaveSuccess(false);
+                                              }}
+                                              className={`min-h-8 flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 sm:flex-none sm:text-[10px] ${!rejected
+                                                ? "bg-emerald-600 text-white"
+                                                : "border border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50"}`}
+                                            >
+                                              Duyệt
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-pressed={rejected}
+                                              disabled={savingReview}
+                                              onClick={() => {
+                                                setRejectedCriteria((previous) => ({ ...previous, [item.id]: true }));
+                                                setScoreSaveSuccess(false);
+                                              }}
+                                              className={`min-h-8 flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 sm:flex-none sm:text-[10px] ${rejected
+                                                ? "bg-red-600 text-white"
+                                                : "border border-red-300 bg-white text-red-700 hover:bg-red-50"}`}
+                                            >
+                                              Không duyệt
+                                            </button>
+                                          </div>
+                                        )}
                                       </td>
-                                      <td className="py-3 px-1 sm:px-2 text-center font-mono font-bold text-slate-600 align-top pt-4">
-                                        {svVal === null ? "—" : `${svVal} đ`}
+                                      <td className="block min-w-0 rounded-xl bg-white/70 px-2.5 py-2 text-center font-mono font-bold text-slate-600 sm:table-cell sm:rounded-none sm:bg-transparent sm:py-3 sm:px-2 sm:align-top sm:pt-4">
+                                        <span className="block text-[10px] font-sans font-bold uppercase tracking-wide text-slate-400 sm:hidden">SV tự chấm</span>
+                                        <span>{svVal === null ? "—" : `${svVal} đ`}</span>
                                       </td>
-                                      <td className="py-3 px-1 sm:px-3 text-center align-top pt-3">
-                                        <div className="flex flex-col items-center gap-1">
-                                          {gradeUnavailable || item.fixedScore !== undefined ? <span>{classVal === null ? "—" : `${classVal} đ`}</span> : (
+                                      <td className="block min-w-0 rounded-xl bg-orange-50/80 px-2.5 py-2 text-center sm:table-cell sm:rounded-none sm:bg-transparent sm:py-3 sm:px-3 sm:align-top sm:pt-3">
+                                        <span className="block text-[10px] font-bold uppercase tracking-wide text-[#EE6425] sm:hidden">Lớp chấm (đ)</span>
+                                        <div className="flex flex-col items-start gap-1 sm:items-center">
+                                          {gradeUnavailable || rejected || item.fixedScore !== undefined ? <span>{classVal === null ? "—" : `${classVal} đ`}</span> : (
                                             <>
                                               <input
                                                 type="number"

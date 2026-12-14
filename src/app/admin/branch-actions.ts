@@ -335,7 +335,7 @@ export async function getBranchCriterionReview(semester: string) {
 
 export async function changeBranchReview(input: {
   semester: string; action: "grade" | "send" | "approve" | "approve_student"; branch?: string;
-  mssv?: string; scores?: Record<string, number>; submissionRevision?: number;
+  mssv?: string; scores?: Record<string, number>; submissionRevision?: number; rejected?: string[];
 }) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
@@ -347,7 +347,7 @@ export async function changeBranchReview(input: {
       (input.action === "grade" && (user.role !== "branch_admin" || !input.mssv || !input.scores))) {
     return { error: "Bạn không có quyền thực hiện thao tác này." };
   }
-  const details: Record<string, number> = input.action === "send" ? Object.fromEntries(
+  const details: Record<string, number | string[]> = input.action === "send" ? Object.fromEntries(
     DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => [item.id, 0]))
   ) : {};
   let score = 0;
@@ -375,7 +375,10 @@ export async function changeBranchReview(input: {
       }
     }
     Object.assign(details, getDrlBranchScores(input.scores, submission.scores_detail));
-    score = getDrlTotalScore(details);
+    const rejected = new Set((input.rejected ?? []).filter((itemId): itemId is string => typeof itemId === "string"));
+    for (const itemId of rejected) details[itemId] = 0;
+    score = getDrlTotalScore(details as Record<string, number>);
+    if (rejected.size) details.__rejected = [...rejected];
     details._submission_revision = input.submissionRevision;
   } else {
     try {

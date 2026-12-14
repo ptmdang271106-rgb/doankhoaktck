@@ -102,10 +102,16 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
           }
           try {
             const scores = getDrlBranchScores({ ...currentScores, ...changes }, current.scores_detail);
+            const storedRejected = (currentScores as { __rejected?: unknown } | null | undefined)?.__rejected;
+            const rejected = Array.isArray(storedRejected)
+              ? storedRejected.filter((itemId): itemId is string =>
+                typeof itemId === "string" && !(Number(changes[itemId]) > 0))
+              : [];
             const result = await changeBranchReview({
-              action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores,
+              action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores, rejected,
             });
-            return { student, error: result.error, submission: { ...current, branch_score: getDrlTotalScore(scores), branch_scores_detail: scores } };
+            const savedDetail = rejected.length ? { ...scores, __rejected: rejected } : scores;
+            return { student, error: result.error, submission: { ...current, branch_score: getDrlTotalScore(scores), branch_scores_detail: savedDetail } };
           } catch {
             return { student, error: "Không lưu được phiếu. Vui lòng thử lại." };
           }
