@@ -19,7 +19,7 @@ export default async function FacultyEventsPage({ searchParams }: { searchParams
   const groups: { label: string; items: StaffNavItem<string>[] }[] = administrator
     ? [{ label: "Hoạt động", items: [
       { id: "admin", label: "Quản trị hệ thống", icon: "shield", href: "/admin" },
-      { id: "events", label: "Sự kiện & Điểm danh", icon: "calendar", href: "/admin/su-kien" },
+      { id: "events", label: "Sự kiện & điểm danh", icon: "calendar", href: "/admin/su-kien" },
     ] }]
     : facultyNavigation.map((group) => ({
       ...group,

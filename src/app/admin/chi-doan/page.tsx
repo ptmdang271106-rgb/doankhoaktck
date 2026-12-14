@@ -793,7 +793,7 @@ export default function ChiDoanDashboard() {
               ]} />
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <button type="button" disabled={!selectedAttendanceEvent} onClick={() => exportAttendance("attended")} className="rounded-xl bg-emerald-600 px-3 py-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40">Tải file đã điểm danh</button>
+                <button type="button" disabled={!selectedAttendanceEvent} onClick={() => exportAttendance("attended")} className="rounded-xl bg-[#EE6425] px-3 py-2.5 text-[11px] font-bold text-white hover:bg-[#d85216] disabled:opacity-40">Tải file đã điểm danh</button>
                 <button type="button" disabled={!selectedAttendanceEvent} onClick={() => exportAttendance("absent")} className="rounded-xl bg-red-600 px-3 py-2.5 text-[11px] font-bold text-white hover:bg-red-700 disabled:opacity-40">Tải file chưa điểm danh</button>
                 <button type="button" disabled={!selectedAttendanceEvent} onClick={() => exportAttendance("all")} className="rounded-xl bg-[#007A87] px-3 py-2.5 text-[11px] font-bold text-white hover:bg-[#00606b] disabled:opacity-40">Tải file tổng hợp</button>
               </div>
@@ -1155,7 +1155,7 @@ export default function ChiDoanDashboard() {
                       ref={reviewNextButton}
                       type="button"
                       onClick={handleBackToReviewList}
-                      className="min-h-11 w-full rounded-lg bg-emerald-800 px-4 py-2 font-bold text-white hover:bg-emerald-900 sm:w-auto"
+                      className="min-h-11 w-full rounded-lg bg-[#EE6425] px-4 py-2 font-bold text-white hover:bg-[#d85216] sm:w-auto"
                     >
                       Quay lại chấm tiếp
                     </button>

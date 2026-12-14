@@ -1,5 +1,5 @@
 export const siteImages = {
-  logo: "/logo-doankhoa.png",
+  logo: "/logo-doankhoa.png?v=banner",
   icon: "/logodk.png",
   banner: "/banner-ctut.png",
   event: "/banner-ctut.png",

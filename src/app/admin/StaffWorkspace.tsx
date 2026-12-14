@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -136,8 +135,11 @@ export default function StaffWorkspace<T extends string>({
 
   const brand = (
     <div className="staff-brand">
-      <span className="staff-brand-mark"><Image src={siteImages.icon} alt="" width={32} height={32} /></span>
-      <div><strong>Đoàn Khoa Kỹ thuật Cơ khí</strong><span>ĐH Kỹ thuật - Công nghệ Cần Thơ</span></div>
+      <img
+        src={siteImages.logo}
+        alt="Tuổi trẻ Khoa Kỹ thuật Cơ khí - Trường Đại học Kỹ thuật - Công nghệ Cần Thơ"
+        className="staff-brand-logo"
+      />
     </div>
   );
 
@@ -166,7 +168,7 @@ export default function StaffWorkspace<T extends string>({
         </aside>
         <main id={mainId} ref={main} tabIndex={-1} className="staff-main">
           <div className="staff-heading">
-            <div className="staff-crumb"><span>{role}</span><WorkspaceIcon name="arrow" /><span>{section?.label}</span></div>
+            <div className="staff-crumb"><span>{role}</span><WorkspaceIcon name="arrow" /><span className="staff-crumb-current">{section?.label}</span></div>
             <h1>{section?.label || role}</h1>
             {(subtitle || scope) && <p>{subtitle || scope}</p>}
             <div className="staff-identity"><span aria-hidden="true">{account.trim().split(/\s+/).at(-1)?.slice(0, 1).toUpperCase()}</span><p>{account}</p></div>

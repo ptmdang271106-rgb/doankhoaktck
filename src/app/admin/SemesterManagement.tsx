@@ -116,7 +116,7 @@ export default function SemesterManagement({ semesters, onSave, onRemove }: {
               </div>
               {editing?.closed_at && <p className="text-xs text-slate-600">Học kỳ đã được khóa thủ công. Sửa ngày sẽ giữ trạng thái khóa.</p>}
               <div className="flex flex-wrap gap-2">
-                <button type="submit" className="rounded-xl bg-[#004A52] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
+                <button type="submit" className="rounded-xl bg-[#007A87] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#00606B] disabled:opacity-50">
                   {busy === "save" ? "Đang lưu..." : editing ? "Lưu thay đổi" : "Tạo học kỳ"}
                 </button>
                 {editing && <button type="button" onClick={resetForm} className={outlineButton}>Hủy sửa</button>}

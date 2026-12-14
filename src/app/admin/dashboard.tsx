@@ -1366,12 +1366,12 @@ export function AdminDashboard() {
         { id: "review", label: "Duyệt điểm rèn luyện", icon: "check" },
       ] },
       { label: "Hoạt động", items: [
-        { id: "events", label: "Sự kiện & Điểm danh", icon: "calendar", count: events.length },
+        { id: "events", label: "Sự kiện & điểm danh", icon: "calendar", count: events.length },
         { id: "support", label: "Hỗ trợ sinh viên", icon: "chat", count: supportRequests.filter((request) => request.status === "new").length },
       ] },
     ] satisfies { label: string; items: StaffNavItem<typeof activeTab>[] }[] : []),
     { label: "Nội dung website", items: [
-      { id: "posts", label: "Bài viết & Chuyên mục", icon: "file", count: posts.length },
+      { id: "posts", label: "Bài viết & chuyên mục", icon: "file", count: posts.length },
       { id: "banners", label: "Banner", icon: "image", count: banners.length },
       ...(!isEditor ? [{ id: "about", label: "Giới thiệu", icon: "info" } as const] : []),
       ...(isSuperAdmin ? [{ id: "media", label: "Thư viện media", icon: "image" } as const] : []),
@@ -1410,7 +1410,7 @@ export function AdminDashboard() {
             {currentUser?.role === "super_admin" && (
               <form onSubmit={addClass} className="flex flex-wrap gap-2">
                 <input aria-label="Tên chi đoàn" required value={newClass} onChange={(e) => setNewClass(e.target.value)} placeholder="Tên chi đoàn mới" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                <button disabled={addingClass || Boolean(deletingBranch) || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{addingClass ? "Đang thêm..." : "Thêm chi đoàn"}</button>
+                <button disabled={addingClass || Boolean(deletingBranch) || !newClass.trim()} className="rounded-xl bg-[#007A87] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#00606B] disabled:opacity-50">{addingClass ? "Đang thêm..." : "Thêm chi đoàn"}</button>
               </form>
             )}
             <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
@@ -1490,7 +1490,7 @@ export function AdminDashboard() {
                     placeholder="CNDT2411081	Phạm Thái Minh Đăng"
                     className="w-full border border-slate-300 rounded-xl p-2.5 text-[11px] font-mono bg-white outline-none focus:border-[#EE6425]"
                   ></textarea>
-                  <button type="button" onClick={handleProcessPasteData} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-xl transition text-[11px] uppercase shadow">
+                  <button type="button" onClick={handleProcessPasteData} className="w-full bg-[#EE6425] hover:bg-[#d85216] text-white font-bold py-2 rounded-xl transition text-[11px] uppercase shadow">
                     Lưu danh sách sinh viên
                   </button>
                 </div>
@@ -2372,7 +2372,7 @@ export function AdminDashboard() {
         {activeTab === "events" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-              <h2 className="text-base font-bold text-[#004A52] mb-4">Tạo Sự Kiện Mới</h2>
+              <h2 className="text-base font-bold text-[#004A52] mb-4">Tạo sự kiện mới</h2>
               <form inert={savingContent} aria-busy={savingContent} onSubmit={e => saveContent(e, handleAddEvent)} className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Tên sự kiện *</label>

@@ -6,7 +6,7 @@ export const facultyNavigation: { label: string; items: StaffNavItem<FacultySect
   { label: "Đoàn khoa", items: [
     { id: "review", label: "Duyệt điểm rèn luyện", icon: "check" },
     { id: "members", label: "Quản lý đoàn viên", icon: "users" },
-    { id: "events", label: "Sự kiện & Điểm danh", icon: "calendar", href: "/admin/su-kien" },
+    { id: "events", label: "Sự kiện & điểm danh", icon: "calendar", href: "/admin/su-kien" },
   ] },
   { label: "Tài khoản", items: [{ id: "legacy", label: "Tài khoản BCH cũ", icon: "shield" }] },
 ];
