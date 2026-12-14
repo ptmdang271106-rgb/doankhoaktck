@@ -28,3 +28,7 @@ export type DrlDraftJournal = {
   latest: (DrlDraftVersion & { snapshot: DrlDraftSnapshot }) | null;
   history: DrlDraftVersion[];
 };
+
+export function sameDrlSubmission(left: string | null, right: string | null) {
+  return left === right || (left !== null && right !== null && Date.parse(left) === Date.parse(right));
+}

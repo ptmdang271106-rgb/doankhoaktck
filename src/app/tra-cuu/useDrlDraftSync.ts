@@ -1,12 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { DrlDraftEdit, DrlDraftJournal, DrlDraftSnapshot } from "@/lib/drl-draft";
+import { sameDrlSubmission, type DrlDraftEdit, type DrlDraftJournal, type DrlDraftSnapshot } from "@/lib/drl-draft";
 import { supabase } from "@/lib/supabase";
 import { syncDrlDraft } from "./draft-actions";
 
 type Queue = { submittedAt: string | null; edits: DrlDraftEdit[] };
-type SyncState = { pending: number; error?: string; conflict?: boolean; localError?: boolean };
+type SyncState = { pending: number; error?: string; conflict?: boolean; localError?: boolean; sessionRequired?: boolean };
+type FlushResult =
+  | { status: "synced"; journal: DrlDraftJournal }
+  | { status: "local"; journal?: DrlDraftJournal; snapshot?: DrlDraftSnapshot }
+  | { status: "blocked"; message: string; sessionRequired?: boolean };
 
 export function useDrlDraftSync({ mssv, semester, enabled, submittedAt, onSnapshot }: {
   mssv?: string;
@@ -20,7 +24,7 @@ export function useDrlDraftSync({ mssv, semester, enabled, submittedAt, onSnapsh
   const snapshotHandler = useRef(onSnapshot);
   const engine = useRef<{
     record: (edit: DrlDraftEdit) => void;
-    flush: () => Promise<DrlDraftJournal | undefined>;
+    flush: () => Promise<FlushResult | undefined>;
     replaceBase: () => void;
     clear: () => void;
   } | null>(null);
@@ -42,7 +46,7 @@ export function useDrlDraftSync({ mssv, semester, enabled, submittedAt, onSnapsh
     let conflict = false;
     let localError = false;
     let received: DrlDraftJournal | undefined;
-    let running: Promise<DrlDraftJournal | undefined> | undefined;
+    let running: Promise<FlushResult | undefined> | undefined;
     let channel: ReturnType<typeof supabase.channel> | undefined;
     let timer: number | undefined;
     let appliedVersion = -1;
@@ -57,37 +61,59 @@ export function useDrlDraftSync({ mssv, semester, enabled, submittedAt, onSnapsh
       }
     }
 
-    function publishState(error?: string) {
-      if (active) setState({ pending: queue.edits.length, conflict, localError, error });
+    function publishState(error?: string, sessionRequired = false) {
+      if (active) setState({ pending: queue.edits.length, conflict, localError, error, sessionRequired });
     }
 
-    function applyPending() {
-      if (!queue.edits.length) return;
+    function pendingSnapshot(latest?: DrlDraftSnapshot) {
+      if (!queue.edits.length) return latest;
       const base = queue.edits[queue.edits.length - 1].base;
-      const latest = conflict ? undefined : received?.latest?.snapshot;
-      snapshotHandler.current({
+      return {
         ...base,
         itemProofs: { ...latest?.itemProofs, ...base.itemProofs },
         extraPoints: {
           ...(latest?.extraPoints ?? base.extraPoints),
           ...Object.fromEntries(queue.edits.map((edit) => [edit.itemId, edit.score])),
         },
-      });
+      };
     }
 
-    async function synchronize() {
+    function applyPending() {
+      if (!queue.edits.length) return;
+      const snapshot = pendingSnapshot(conflict ? undefined : received?.latest?.snapshot);
+      if (snapshot) snapshotHandler.current(snapshot);
+    }
+
+    function block(message: string, sessionRequired = false): FlushResult {
+      publishState(message, sessionRequired);
+      return { status: "blocked", message, sessionRequired };
+    }
+
+    async function synchronize(): Promise<FlushResult | undefined> {
       if (!navigator.onLine) {
-        publishState("Đang ngoại tuyến. Thay đổi sẽ được đồng bộ khi có mạng.");
-        return;
+        return block("Đang ngoại tuyến. Điểm đã nhập sẽ được giữ để nộp khi có mạng.");
       }
       try {
         do {
           const edits = conflict ? [] : queue.edits.slice(0, 30);
           const result = await syncDrlDraft({ mssv: mssv!, semester, submittedAt: queue.submittedAt, edits });
           if (!active) return;
+          if (result.reason === "unavailable" || (result.reason === "write_unavailable" && result.data)) {
+            const base = result.data ? result.data.submittedAt : submittedAt;
+            if (queue.edits.length && !sameDrlSubmission(queue.submittedAt, base)) {
+              conflict = true;
+              if (result.data) {
+                received = result.data;
+                setJournal(received);
+              }
+            }
+            const snapshot = pendingSnapshot(result.data?.latest?.snapshot);
+            publishState(result.error);
+            if (conflict) return block("Phiếu đã được nộp trên thiết bị khác. Hãy kiểm tra bản nháp trước khi nộp lại.");
+            return { status: "local", journal: result.data, snapshot };
+          }
           if (result.error || !result.data) {
-            publishState(result.error || "Chưa đồng bộ được bản nháp.");
-            return;
+            return block(result.error || "Chưa đồng bộ được bản nháp.", result.reason === "session");
           }
           received = result.data;
           setJournal(received);
@@ -109,9 +135,10 @@ export function useDrlDraftSync({ mssv, semester, enabled, submittedAt, onSnapsh
           }
           publishState();
         } while (active && !conflict && queue.edits.length);
-        return conflict ? undefined : received;
+        if (conflict) return block("Phiếu đã được nộp trên thiết bị khác. Hãy kiểm tra bản nháp trước khi nộp lại.");
+        return received ? { status: "synced", journal: received } : undefined;
       } catch {
-        publishState("Không kết nối được máy chủ đồng bộ. Hệ thống sẽ thử lại.");
+        return block("Không kết nối được máy chủ đồng bộ. Bản nháp vẫn được giữ, hãy thử lại.");
       }
     }
 
@@ -137,8 +164,7 @@ export function useDrlDraftSync({ mssv, semester, enabled, submittedAt, onSnapsh
         return run();
       },
       replaceBase() {
-        if (!received) return;
-        queue.submittedAt = received.submittedAt;
+        queue.submittedAt = received ? received.submittedAt : submittedAt;
         conflict = false;
         persist();
         publishState();

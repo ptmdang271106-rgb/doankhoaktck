@@ -9,11 +9,20 @@ const editableItems = new Set(DRL_SECTIONS_FULL.flatMap((section) =>
   section.items.filter((item) => item.fixedScore === undefined).map((item) => item.id),
 ));
 
+const missingJournalMessage = "Máy chủ chưa bật lịch sử bản nháp. Phiếu vẫn có thể nộp từ dữ liệu trên thiết bị này.";
+
+function isMissingJournal(error: { code?: string }) {
+  return error.code === "PGRST205" || error.code === "42P01";
+}
+
+class MissingJournal extends Error {}
+
 async function readJournal(mssv: string, semester: string): Promise<DrlDraftJournal> {
   const db = staffDatabase();
   const rows = db.from("drl_draft_versions").select("version,item_id,changed_at,submitted_at,is_final,snapshot")
     .eq("mssv", mssv).eq("semester_id", semester).order("version", { ascending: false });
   const { data, error } = await rows.limit(30);
+  if (error && isMissingJournal(error)) throw new MissingJournal(missingJournalMessage);
   if (error) throw new Error("Chưa đọc được lịch sử bản nháp.");
   let submittedAt = data[0]?.submitted_at ?? null;
   if (!data.length) {
@@ -40,13 +49,20 @@ async function signalDraftChange(mssv: string, semester: string) {
 
 export async function syncDrlDraft(input: {
   mssv: string; semester: string; submittedAt?: string | null; edits?: DrlDraftEdit[];
-}): Promise<{ data?: DrlDraftJournal; conflict?: boolean; error?: string }> {
-  const student = await currentStudentMssv();
-  if (!student || student !== input.mssv) return { error: "Đăng nhập lại để đồng bộ bản nháp giữa các thiết bị." };
+}): Promise<{ data?: DrlDraftJournal; conflict?: boolean; error?: string; reason?: "unavailable" | "session" | "write_unavailable" }> {
   if (typeof input.semester !== "string" || !input.semester || input.semester.length > 128) {
     return { error: "Học kỳ chưa hợp lệ." };
   }
   try {
+    const student = await currentStudentMssv();
+    if (!student || student !== input.mssv) {
+      // Check availability without reading any student's draft on an expired session.
+      if (!student && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
+        const { error } = await staffDatabase().from("drl_draft_versions").select("version", { head: true }).limit(1);
+        if (error && isMissingJournal(error)) return { reason: "unavailable", error: missingJournalMessage };
+      }
+      return { reason: "session", error: "Phiên đồng bộ đã hết hạn. Hãy đăng nhập lại trên thiết bị này để tiếp tục nộp phiếu." };
+    }
     const edits = input.edits;
     if (edits?.length) {
       if (!Array.isArray(edits) || edits.length > 30 || edits.some((edit) =>
@@ -57,12 +73,22 @@ export async function syncDrlDraft(input: {
       const { data, error } = await staffDatabase().rpc("save_drl_draft_versions", {
         p_mssv: student, p_semester: input.semester, p_submitted_at: input.submittedAt ?? null, p_edits: edits,
       });
-      if (error) return { error: error.message };
+      if (error) {
+        if (error.code === "PGRST202" || error.code === "42883" || isMissingJournal(error)) {
+          const journal = await readJournal(student, input.semester);
+          return {
+            reason: "write_unavailable", data: journal,
+            error: "Máy chủ chưa lưu được từng lần thay đổi. Phiếu vẫn có thể nộp với các điểm đang nhập.",
+          };
+        }
+        return { error: error.message };
+      }
       if (!data) return { conflict: true, data: await readJournal(student, input.semester) };
-      await signalDraftChange(student, input.semester);
+      await signalDraftChange(student, input.semester).catch(() => undefined);
     }
     return { data: await readJournal(student, input.semester) };
   } catch (error) {
+    if (error instanceof MissingJournal) return { reason: "unavailable", error: error.message };
     return { error: error instanceof Error ? error.message : "Chưa đồng bộ được bản nháp." };
   }
 }

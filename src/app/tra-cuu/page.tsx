@@ -14,6 +14,7 @@ import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
 import { useDrlDraftSync } from "./useDrlDraftSync";
 import { notifyDrlSubmission } from "./draft-actions";
+import { sameDrlSubmission } from "@/lib/drl-draft";
 
 async function uploadProofFiles(files: File[], folder: string, onError?: (message: string) => void) {
   const urls: string[] = [];
@@ -168,7 +169,10 @@ export default function CongDRLPage() {
       const { data } = await supabase.from("drl_semesters").select("*").order("created_at", { ascending: false });
       if (data && data.length > 0) {
         setSemesters(data);
-        const active = data.find((s) => s.is_active) || data[0];
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get("semester");
+        if (params.get("tab") === "form") setActiveTab("form");
+        const active = data.find((s) => s.id === requested) || data.find((s) => s.is_active) || data[0];
         setSelectedSemester(active.id);
       }
     };
@@ -672,16 +676,27 @@ export default function CongDRLPage() {
 
     setSubmittingForm(true);
     try {
-      const journal = await draftSync.flush();
-      if (!journal) {
-        setNotice({ type: "error", title: "Chưa nộp được phiếu ĐRL", message: "Bản nháp cần đồng bộ trước khi nộp. Hãy kiểm tra trạng thái đồng bộ và thử lại." });
+      try {
+        localStorage.setItem(getDraftKey(currentUser.mssv, selectedSemester), JSON.stringify({ extraPoints, itemProofs, updatedAt: Date.now() }));
+      } catch {
+        // The form remains available in memory if the browser blocks storage.
+      }
+      const sync = await draftSync.flush();
+      if (!sync || sync.status === "blocked") {
+        setNotice({
+          type: "error", title: "Chưa nộp được phiếu ĐRL",
+          message: sync?.message || "Đang khôi phục bản nháp. Vui lòng bấm nộp lại sau giây lát.",
+        });
         return;
       }
-      if (journal.submittedAt && Date.parse(journal.submittedAt) !== Date.parse(submittedAt ?? "")) {
-        setNotice({ type: "error", title: "Phiếu đã thay đổi", message: "Phiếu vừa được nộp trên thiết bị khác. Hãy kiểm tra bản mới trước khi nộp lại." });
+      const journal = sync.journal;
+      const staleMessage = "Phiếu vừa thay đổi trên thiết bị khác. Hãy kiểm tra bản mới trước khi nộp lại.";
+      if (journal && !sameDrlSubmission(journal.submittedAt, submittedAt)) {
+        setNotice({ type: "error", title: "Phiếu đã thay đổi", message: staleMessage });
         return;
       }
-      const latestDraft = journal.latest?.is_final ? null : journal.latest?.snapshot;
+      const latestDraft = sync.status === "local" ? sync.snapshot
+        : sync.journal.latest?.is_final ? null : sync.journal.latest?.snapshot;
       const pointsToSubmit = latestDraft?.extraPoints ?? extraPoints;
       const { data: latestProofs, error: proofError } = await supabase.from("proofs").select("*")
         .eq("mssv", currentUser.mssv).eq("semester_id", selectedSemester);
@@ -701,7 +716,10 @@ export default function CongDRLPage() {
         student_name: currentUser.fullName,
         student_class: currentUser.studentClass,
         self_score: getDrlTotalScore(scoresToSubmit),
-        scores_detail: { ...scoresToSubmit, extraPoints: pointsToSubmit, _draftVersion: journal.latest?.version ?? 0 },
+        scores_detail: {
+          ...scoresToSubmit, extraPoints: pointsToSubmit,
+          ...(journal ? { _draftVersion: journal.latest?.version ?? 0 } : {}),
+        },
         proofs_detail: Object.fromEntries(await Promise.all(Array.from(proofItemIds,
           async (id) => [id, await storeProofImages(combineProofs(linksToSubmit[id], proofLinksToSubmit[id]))]
         ))),
@@ -711,17 +729,16 @@ export default function CongDRLPage() {
 
       // UPSERT runs the insert trigger even when the semester already has a phiếu.
       // Update existing forms without sending any of the protected grading fields.
-      const updateSubmission = () => supabase
-        .from("drl_submissions")
-        .update(submission)
-        .eq("mssv", mssv)
-        .eq("semester_id", semesterId)
-        .select("mssv")
-        .maybeSingle();
+      const updateSubmission = () => {
+        const query = supabase.from("drl_submissions").update(submission).eq("mssv", mssv).eq("semester_id", semesterId);
+        return (submittedAt ? query.eq("submitted_at", submittedAt) : query.is("submitted_at", null)).select("mssv").maybeSingle();
+      };
 
       const existing = await updateSubmission();
       let errorMessage = existing.error?.message;
-      if (!existing.error && !existing.data) {
+      if (!existing.error && !existing.data && submittedAt) {
+        errorMessage = staleMessage;
+      } else if (!existing.error && !existing.data) {
         const { error } = await supabase.from("drl_submissions").insert({
           ...submission,
           mssv,
@@ -734,7 +751,7 @@ export default function CongDRLPage() {
         errorMessage = error?.message;
         if (error?.code === "23505") {
           const retry = await updateSubmission();
-          errorMessage = retry.error?.message ?? (retry.data ? undefined : error.message);
+          errorMessage = retry.error?.message ?? (retry.data ? undefined : staleMessage);
         }
       }
 
@@ -1137,6 +1154,12 @@ export default function CongDRLPage() {
                       draftSync.journal?.latest ? `Đã đồng bộ lần ${draftSync.journal.latest.version}.` : "Điểm được lưu tự động khi bạn nhập."}
                 </p>
                 {draftSync.state.error && <p className="text-amber-800">{draftSync.state.error}</p>}
+                {draftSync.state.sessionRequired && (
+                  <Link href={`/dang-nhap?redirect=${encodeURIComponent(`/tra-cuu?tab=form&semester=${encodeURIComponent(selectedSemester)}`)}`}
+                    className="inline-flex rounded-lg border border-teal-200 bg-white px-3 py-2 font-bold text-[#004A52]">
+                    Đăng nhập lại và mở phiếu
+                  </Link>
+                )}
                 {draftSync.state.conflict && (
                   <div className="space-y-1 text-amber-900">
                     <p>Phiếu đã được nộp trên thiết bị khác. Các thay đổi chưa gửi vẫn còn trên thiết bị này.</p>
@@ -1152,7 +1175,7 @@ export default function CongDRLPage() {
                           setSavedStatus("Đã nộp");
                           setFinalScore(null);
                         }
-                        setSubmittedAt(draftSync.journal?.submittedAt ?? null);
+                        if (draftSync.journal) setSubmittedAt(draftSync.journal.submittedAt);
                         setEditingSubmittedForm(true);
                         draftSync.replaceBase();
                       }
