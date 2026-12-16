@@ -1,5 +1,7 @@
 "use client";
 
+import { drlWorkbook, type DrlExcelRow } from "@/lib/drl-excel";
+
 import { isFacultyOfficerRole } from "@/lib/officer-roles";
 import BranchOfficers from "./BranchOfficers";
 import SemesterManagement from "./SemesterManagement";
@@ -120,17 +122,6 @@ const formatStudentDateForExport = (value: unknown) => {
   const text = String(value || "").trim();
   const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
   return match?.[1] || "";
-};
-
-const getDrlClassification = (score: unknown) => {
-  const value = Number(score);
-  if (!Number.isFinite(value)) return "";
-  if (value >= 90) return "Xuất sắc";
-  if (value >= 80) return "Tốt";
-  if (value >= 65) return "Khá";
-  if (value >= 50) return "Trung bình";
-  if (value >= 35) return "Yếu";
-  return "Kém";
 };
 
 function readScoreDetails(value: unknown): Record<string, number> {
@@ -1062,71 +1053,18 @@ export function AdminDashboard() {
     );
     if (!exportStudents.length) return alert("Không có sinh viên phù hợp để xuất điểm ĐRL.");
     const XLSX = await import("xlsx");
-    const semester = semesters.find((item) => item.id === reviewSemester);
-    const semesterName = semester?.title || reviewSemester;
-    const criteria = DRL_SECTIONS_FULL.flatMap((section) => section.items.map((item) => ({
-      id: item.id,
-      code: criterionCode(item.id),
-    })));
-
-    const summaryHeaders = ["STT", "MSSV", "Họ và tên", "Lớp", "Học kỳ", "Trạng thái", "Điểm tự chấm đã nộp", "Điểm chi đoàn chấm", "Điểm BTV duyệt", "Xếp loại"];
-    const summaryRows = exportStudents.map((student, index) => {
+    const groups = new Map<string, DrlExcelRow[]>();
+    for (const student of exportStudents) {
+      const branch = String(student.student_class || "Chưa phân lớp");
+      const rows = groups.get(branch) ?? [];
       const scores = getDRLScoreSummary(submissionsMap[`${student.mssv}_${reviewSemester}`]);
-      return [
-        index + 1,
-        String(student.mssv || ""),
-        String(student.full_name || ""),
-        String(student.student_class || ""),
-        semesterName,
-        scores.workflowStatus,
-        scores.selfScore ?? "",
-        scores.branchScore ?? "",
-        scores.finalScore ?? "",
-        scores.finalScore !== null ? getDrlClassification(scores.finalScore) : "",
-      ];
-    });
-    const summarySheet = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
-    summarySheet["!cols"] = [
-      { wch: 6 }, { wch: 18 }, { wch: 30 }, { wch: 28 }, { wch: 24 },
-      { wch: 27 }, { wch: 22 }, { wch: 22 }, { wch: 18 }, { wch: 15 },
-    ];
-    summarySheet["!autofilter"] = { ref: `A1:J${summaryRows.length + 1}` };
-
-    const detailHeaders = [
-      "STT", "MSSV", "Họ và tên", "Lớp",
-      "Điểm tự chấm đã nộp", "Điểm chi đoàn chấm", "Điểm BTV duyệt",
-      ...criteria.map((item) => `Tự chấm ${item.code}`),
-      ...criteria.map((item) => `Chi đoàn ${item.code}`),
-    ];
-    const detailRows = exportStudents.map((student, index) => {
-      const submission = submissionsMap[`${student.mssv}_${reviewSemester}`];
-      const scores = getDRLScoreSummary(submission);
-      const selfDetails = scores.submitted ? readScoreDetails(submission?.scores_detail) : {};
-      const branchDetails = scores.branchScore !== null ? readScoreDetails(submission?.branch_scores_detail) : {};
-      return [
-        index + 1,
-        String(student.mssv || ""),
-        String(student.full_name || ""),
-        String(student.student_class || ""),
-        scores.selfScore ?? "",
-        scores.branchScore ?? "",
-        scores.finalScore ?? "",
-        ...criteria.map((item) => selfDetails[item.id] ?? ""),
-        ...criteria.map((item) => branchDetails[item.id] ?? ""),
-      ];
-    });
-    const detailSheet = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
-    detailSheet["!cols"] = [
-      { wch: 6 }, { wch: 18 }, { wch: 30 }, { wch: 28 },
-      { wch: 22 }, { wch: 22 }, { wch: 18 },
-      ...criteria.map(() => ({ wch: 17 })),
-      ...criteria.map(() => ({ wch: 17 })),
-    ];
-    detailSheet["!autofilter"] = { ref: `A1:${XLSX.utils.encode_col(detailHeaders.length - 1)}${detailRows.length + 1}` };
-
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, summarySheet, "Tong hop DRL");
-    XLSX.utils.book_append_sheet(workbook, detailSheet, "Chi tiet DRL");
+      rows.push({
+        mssv: String(student.mssv || ""), name: String(student.full_name || ""),
+        selfScore: scores.selfScore, score: scores.branchScore, finalScore: scores.finalScore,
+      });
+      groups.set(branch, rows);
+    }
+    const workbook = await drlWorkbook(Array.from(groups, ([branch, rows]) => ({ branch, rows })), !reviewClass);
     const scopeName = reviewClass || "tat-ca-lop";
     XLSX.writeFile(workbook, `diem-drl-${safeExportName(reviewSemester)}-${safeExportName(scopeName)}.xlsx`);
   };

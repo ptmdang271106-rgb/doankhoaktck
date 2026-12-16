@@ -1,5 +1,7 @@
 "use client";
 
+import { drlWorkbook } from "@/lib/drl-excel";
+
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { endImageSession } from "@/app/dang-nhap/actions";
@@ -13,17 +15,7 @@ import FacultySubmissionDialog from "./FacultySubmissionDialog";
 import StaffWorkspace, { WorkspaceStats } from "./StaffWorkspace";
 import { facultyNavigation, type FacultySection } from "./faculty-navigation";
 import type { BranchSubmittedScore as Score } from "@/lib/branch-workflow";
-import { criterionCode, DRL_SECTIONS_FULL } from "@/lib/drl-criteria";
-
 type Review = NonNullable<Awaited<ReturnType<typeof getBranchReviews>>["data"]>[number];
-const exportedCriteria = DRL_SECTIONS_FULL.flatMap((section) => section.items);
-
-function exportedBranchDetails(details: Score["details"]) {
-  return Object.fromEntries(exportedCriteria.map((item) => [
-    `Chi đoàn ${criterionCode(item.id)}`, details?.[item.id] ?? "",
-  ]));
-}
-
 function publishedScoreFor(review: Review, mssv: string) {
   return "published_scores" in review ? review.published_scores[mssv] ?? null : null;
 }
@@ -33,26 +25,13 @@ export async function exportBranchScores(semester: string) {
   if (!review) throw new Error(error);
   if (!review.rows.length) throw new Error("Chi đoàn chưa có đoàn viên để xuất điểm.");
   const xlsx = await import("xlsx");
-  const rows = review.rows.map((score) => ({
-    "MSSV": score.mssv, "Họ tên": score.name, "Chi đoàn": review.branch,
-    "Học kỳ": semester,
-    "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
-    "Điểm tự chấm đã nộp": score.selfScore ?? 0,
-    "Điểm chi đoàn chấm": score.score ?? "", "Điểm BTV duyệt": score.finalScore ?? "",
-    ...exportedBranchDetails(score.details),
-  }));
-  const workbook = xlsx.utils.book_new();
-  const sheet = xlsx.utils.json_to_sheet(rows);
-  sheet["!cols"] = [16, 30, 42, 23, 20, 24, 23, 20, ...exportedCriteria.map(() => 18)].map((wch) => ({ wch }));
-  sheet["!autofilter"] = { ref: `A1:H${rows.length + 1}` };
-  xlsx.utils.book_append_sheet(workbook, sheet, review.approved ? "Điểm rèn luyện" : "Điểm rèn luyện - Tạm tính");
+  const workbook = await drlWorkbook([review], false);
   const filename = [semester, review.branch, ...(review.approved ? [] : ["tam-tinh"])].join("-").replace(/[<>:"/\\|?*]/g, "-");
   xlsx.writeFile(workbook, "diem-ren-luyen-" + filename + ".xlsx");
 }
 
 async function exportFacultyScores(reviews: Review[], semester: string) {
   const xlsx = await import("xlsx");
-  const workbook = xlsx.utils.book_new();
   const groups = reviews.map((review) => {
     const approved = new Set<string>(review.approved_mssvs);
     const roster = [...review.scores as Score[]].sort((a, b) => {
@@ -63,34 +42,12 @@ async function exportFacultyScores(reviews: Review[], semester: string) {
     return {
       branch: review.branch_class,
       rows: roster.map((score) => ({
-        "MSSV": score.mssv,
-        "Họ tên": score.name,
-        "Chi đoàn": review.branch_class,
-        "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
-        "Điểm tự chấm đã nộp": score.selfScore ?? 0,
-        "Điểm chi đoàn chấm": score.score,
-        "Điểm BTV duyệt": review.approved_at || approved.has(score.mssv) ? publishedScoreFor(review, score.mssv) ?? "" : "",
-        "Chi tiết": score.details ?? {},
+        mssv: score.mssv, name: score.name, selfScore: score.selfScore, score: score.score,
+        finalScore: review.approved_at || approved.has(score.mssv) ? publishedScoreFor(review, score.mssv) : null,
       })),
     };
   });
-
-  const overview = groups.flatMap(({ rows }) => rows.map((row) =>
-    Object.fromEntries(Object.entries(row).filter(([column]) => column !== "Chi tiết")),
-  ));
-  xlsx.utils.book_append_sheet(workbook, xlsx.utils.json_to_sheet(overview), "Tổng hợp ĐRL");
-  const usedNames = new Set(["tổng hợp đrl"]);
-  for (const { branch, rows } of groups) {
-    const base = branch.replace(/[\\/?:*\[\]]/g, " ").replace(/^'+|'+$/g, "").trim().slice(0, 31) || "Chi đoàn";
-    let name = base;
-    for (let index = 2; usedNames.has(name.toLowerCase()); index++) {
-      const suffix = ` (${index})`;
-      name = base.slice(0, 31 - suffix.length) + suffix;
-    }
-    usedNames.add(name.toLowerCase());
-    const sheet = xlsx.utils.json_to_sheet(rows.map(({ "Chi tiết": details, ...row }) => ({ ...row, ...exportedBranchDetails(details) })));
-    xlsx.utils.book_append_sheet(workbook, sheet, name);
-  }
+  const workbook = await drlWorkbook(groups, true);
   const filename = semester.replace(/[<>:"/\\|?*]/g, "-");
   xlsx.writeFile(workbook, `diem-drl-${filename}-toan-khoa.xlsx`);
 }
