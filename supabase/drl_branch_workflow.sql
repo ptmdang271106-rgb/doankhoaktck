@@ -98,18 +98,22 @@ begin
     from public.students where mssv = new.mssv for share;
   if not found then raise exception 'Không tìm thấy đoàn viên.'; end if;
 
+  -- The semester lock serializes this check with the secretary's send transaction.
+  if public.drl_branch_portal_locked(new.semester_id, member.student_class)
+    or public.drl_member_in_sent_review(new.semester_id, new.mssv) then
+    raise exception 'Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa. Cổng nộp phiếu đã khóa.';
+  end if;
+
   if tg_op = 'INSERT' then
     if new.status is distinct from 'Đã nộp' or new.final_score is not null
       or new.branch_score is not null or new.branch_scores_detail is not null
       or new.submission_revision is distinct from 0 then
       raise exception 'Phiếu nộp không được chứa điểm duyệt.';
     end if;
-    -- Nếu Chi đoàn đã gửi sớm trước khi đoàn viên nộp, mở lại bảng gửi để Chi đoàn chấm phiếu mới.
-    delete from public.drl_branch_reviews
-    where semester_id = new.semester_id
-      and (branch_class = btrim(member.student_class)
-        or scores @> jsonb_build_array(jsonb_build_object('mssv', new.mssv)));
   else
+    if public.drl_branch_portal_locked(old.semester_id, old.student_class) then
+      raise exception 'Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa. Cổng nộp phiếu đã khóa.';
+    end if;
     if old.mssv is distinct from new.mssv or old.semester_id is distinct from new.semester_id then
       raise exception 'Không thể sửa định danh phiếu ĐRL.';
     end if;
@@ -122,7 +126,7 @@ begin
       or new.submission_revision is distinct from old.submission_revision then
       raise exception 'Phiếu nộp không được sửa điểm chi đoàn chấm.';
     end if;
-    -- Chỉ khóa sửa khi học kỳ hết hạn; khi đoàn viên nộp lại trong hạn, reset điểm chấm/duyệt cũ.
+    -- Only a resubmission before the roster is sent may reset its own grade.
     if new.self_score is distinct from old.self_score
       or new.scores_detail::jsonb is distinct from old.scores_detail::jsonb
       or new.proofs_detail::jsonb is distinct from old.proofs_detail::jsonb
@@ -136,11 +140,6 @@ begin
       new.branch_score := null;
       new.branch_scores_detail := null;
       new.submission_revision := old.submission_revision + 1;
-      delete from public.drl_branch_reviews
-      where semester_id = new.semester_id
-        and (branch_class = btrim(member.student_class)
-          or branch_class = btrim(old.student_class)
-          or scores @> jsonb_build_array(jsonb_build_object('mssv', new.mssv)));
     end if;
   end if;
   new.student_class := btrim(member.student_class);

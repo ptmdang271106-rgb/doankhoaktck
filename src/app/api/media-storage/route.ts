@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { currentProofUrl } from "@/lib/media-urls";
 
 export const runtime = "nodejs";
 
@@ -129,7 +130,7 @@ export async function DELETE(request: Request) {
     const body = await request.json().catch(() => null);
     const rawUrl = typeof body?.url === "string" ? body.url : "";
     if (!rawUrl) return NextResponse.json({ error: "Thiếu đường dẫn tệp cần xóa." }, { status: 400 });
-    const parsed = new URL(rawUrl);
+    const parsed = currentProofUrl(new URL(rawUrl));
     const expected = new URL(apiBase);
     const pathMatch = parsed.pathname.match(/^\/api\/v1\/(minhchung|avatar|file|web)\/(?:stream|thumbnail)\/([A-Za-z0-9_-]{1,256})\/?$/);
     const queryMatch = parsed.pathname.match(/^\/api\/v1\/(minhchung|avatar|file|web)\/(?:stream|thumbnail)\/?$/);

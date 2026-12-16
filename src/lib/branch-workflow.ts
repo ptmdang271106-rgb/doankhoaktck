@@ -19,6 +19,8 @@ export type BranchSubmittedScore = {
   selfScore: number;
   score: number;
   submitted?: boolean;
+  selfDetails?: Record<string, number>;
+  facultyRevision?: number;
   details: Record<string, number>;
 };
 

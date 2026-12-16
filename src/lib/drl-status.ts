@@ -45,9 +45,8 @@ export function getDRLScoreSummary(submission?: ScoreRecord | null, branchSent =
   else if (rawFinal !== null && (rawFinal > 0 || Boolean(submission?.submitted_at))) status = "Đã duyệt";
   else status = rawStatus || submission?.submitted_at ? "Đã nộp" : "Chưa nộp";
 
-  // BTV also publishes a zero for roster entries that never submitted a form.
-  const publishedWithoutForm = status === "Đã duyệt" && submission?.submitted_at === null &&
-    rawFinal === 0 && (rawSelf ?? 0) === 0 && (rawBranch ?? 0) === 0;
+  // BTV can award points to a roster member without a student submission.
+  const publishedWithoutForm = status === "Đã duyệt" && submission?.submitted_at === null;
   const submitted = status !== "Chưa nộp" && !publishedWithoutForm;
   const workflowStatus = status === "Đã duyệt" ? "BTV Đoàn khoa đã duyệt"
     : status === "Chưa nộp" ? "Chưa nộp"

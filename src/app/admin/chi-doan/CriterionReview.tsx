@@ -8,6 +8,7 @@ import { readDrlScore } from "@/lib/drl-status";
 import { getProofCriterionId } from "@/lib/drl-proof-scores";
 import { changeBranchReview, getBranchCriterionReview } from "../branch-actions";
 import CriterionScoreInput from "./CriterionScoreInput";
+import { confirmLatestGrade, gradeVersion } from "./grade-sync";
 
 type Review = NonNullable<Awaited<ReturnType<typeof getBranchCriterionReview>>["data"]>;
 type ScoreEdits = Record<string, Record<string, number>>;
@@ -58,7 +59,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
   const toSave = review?.students.filter((student) => {
     const submission = submissions.get(student.mssv);
     return getDRLStatus(submission) === "Đã nộp" &&
-      (submission?.branch_score == null || edits[student.mssv]);
+      (submission?.branch_score == null || submission.final_score != null || edits[student.mssv]);
   }) ?? [];
 
   function editScore(mssv: string, itemId: string, score: number) {
@@ -83,36 +84,42 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
       const currentSubmissions = new Map(latest.data.submissions.map((row) => [row.mssv, row]));
       const nextEdits = { ...edits };
       const errors: string[] = [];
+      const refreshed = new Set<string>();
       const savedSubmissions = new Map<string, Review["submissions"][number]>();
       for (let offset = 0; offset < toSave.length; offset += 4) {
         const results = await Promise.all(toSave.slice(offset, offset + 4).map(async (student) => {
           const { mssv } = student;
           const original = submissions.get(mssv);
           const current = currentSubmissions.get(mssv);
-          if (!current || !original || current.submission_revision !== original.submission_revision) {
+          if (!current || !original) {
             return { student, error: "Phiếu đã thay đổi. Vui lòng tải lại và kiểm tra điểm." };
           }
-          const originalScores = original.branch_scores_detail ?? original.scores_detail;
+          const name = `${student.full_name} (${mssv})`;
+          if (current.status !== original.status || JSON.stringify(gradeVersion(current)) !== JSON.stringify(gradeVersion(original))) {
+            if (window.confirm(`${name}\nPhiếu trên máy chủ vừa thay đổi. Dùng bản mới nhất và bỏ các chỉnh sửa chưa lưu của riêng phiếu này để kiểm tra lại?`)) {
+              refreshed.add(mssv);
+              delete nextEdits[mssv];
+              return { student, error: "Đã tải bản mới nhất. Hãy kiểm tra lại điểm trước khi lưu." };
+            }
+            return { student, error: "Đã giữ bản đang chỉnh, chưa lưu." };
+          }
           const currentScores = current.branch_scores_detail ?? current.scores_detail;
           const changes = edits[mssv] ?? {};
-          if (Object.keys(changes).some((itemId) =>
-            Number(originalScores?.[itemId] ?? 0) !== Number(currentScores?.[itemId] ?? 0) &&
-            changes[itemId] !== Number(currentScores?.[itemId] ?? 0),
-          )) {
-            return { student, error: "Điểm mục đang chỉnh đã được cập nhật. Vui lòng tải lại và kiểm tra." };
-          }
           try {
             const scores = getDrlBranchScores({ ...currentScores, ...changes }, current.scores_detail);
+            if (!confirmLatestGrade(name, current.final_score, getDrlTotalScore(scores))) {
+              return { student, error: "Đã giữ điểm cũ, chưa lưu." };
+            }
             const storedRejected = (currentScores as { __rejected?: unknown } | null | undefined)?.__rejected;
             const rejected = Array.isArray(storedRejected)
               ? storedRejected.filter((itemId): itemId is string =>
                 typeof itemId === "string" && (changes[itemId] === undefined || changes[itemId] === 0))
               : [];
             const result = await changeBranchReview({
-              action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores, rejected,
+              action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores, rejected, expected: gradeVersion(current),
             });
             const savedDetail = rejected.length ? { ...scores, __rejected: rejected } : scores;
-            return { student, error: result.error, submission: { ...current, branch_score: getDrlTotalScore(scores), branch_scores_detail: savedDetail } };
+            return { student, error: result.error, submission: { ...current, final_score: null, branch_score: getDrlTotalScore(scores), branch_scores_detail: savedDetail } };
           } catch {
             return { student, error: "Không lưu được phiếu. Vui lòng thử lại." };
           }
@@ -128,10 +135,14 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
       setEdits(nextEdits);
       onDirty(Object.keys(nextEdits).length > 0);
       setSaveFeedback({ saved: savedSubmissions.size, errors });
-      if (savedSubmissions.size) {
+      if (refreshed.size) {
+        setDecisions((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => !refreshed.has(JSON.parse(key)[0]))));
+      }
+      if (savedSubmissions.size || refreshed.size) {
         setReview({
           ...review,
-          submissions: review.submissions.map((row) => savedSubmissions.get(row.mssv) ?? row),
+          proofs: [...review.proofs.filter((row) => !refreshed.has(row.mssv)), ...latest.data.proofs.filter((row) => refreshed.has(row.mssv))],
+          submissions: review.submissions.map((row) => refreshed.has(row.mssv) ? currentSubmissions.get(row.mssv)! : savedSubmissions.get(row.mssv) ?? row),
         });
         onSaved();
       }

@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { endImageSession } from "@/app/dang-nhap/actions";
 import {
-  changeBranchReview, getApprovedBranchScores, getBranchReviews,
+  changeBranchReview, getBranchScoresForExport, getBranchReviews, saveFacultyScores,
   listLegacyFacultyBoardAccounts, revokeLegacyFacultyBoardAccount,
 } from "./branch-actions";
+import SiteNotice, { type Notice } from "@/components/SiteNotice";
 import FacultyMembers from "./FacultyMembers";
 import FacultySubmissionDialog from "./FacultySubmissionDialog";
 import StaffWorkspace, { WorkspaceStats } from "./StaffWorkspace";
@@ -27,20 +28,25 @@ function publishedScoreFor(review: Review, mssv: string) {
   return "published_scores" in review ? review.published_scores[mssv] ?? null : null;
 }
 
-export async function approvedScoreFile(semester: string) {
-  const { data: review, error } = await getApprovedBranchScores(semester);
+export async function exportBranchScores(semester: string) {
+  const { data: review, error } = await getBranchScoresForExport(semester);
   if (!review) throw new Error(error);
+  if (!review.rows.length) throw new Error("Chi đoàn chưa có đoàn viên để xuất điểm.");
   const xlsx = await import("xlsx");
-  const rows = (review.scores as Score[]).map((score) => ({
-    "MSSV": score.mssv, "Họ tên": score.name, "Chi đoàn": review.branch_class,
+  const rows = review.rows.map((score) => ({
+    "MSSV": score.mssv, "Họ tên": score.name, "Chi đoàn": review.branch,
+    "Học kỳ": semester,
     "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
-    "Điểm tự chấm đã nộp": score.submitted === false ? "" : score.selfScore,
-    "Điểm chi đoàn chấm": score.score, "Điểm BTV duyệt": review.published_scores?.[score.mssv] ?? "",
+    "Điểm tự chấm đã nộp": score.selfScore ?? 0,
+    "Điểm chi đoàn chấm": score.score ?? "", "Điểm BTV duyệt": score.finalScore ?? "",
     ...exportedBranchDetails(score.details),
   }));
   const workbook = xlsx.utils.book_new();
-  xlsx.utils.book_append_sheet(workbook, xlsx.utils.json_to_sheet(rows), "Điểm rèn luyện");
-  const filename = [semester, review.branch_class].join("-").replace(/[<>:"/\\|?*]/g, "-");
+  const sheet = xlsx.utils.json_to_sheet(rows);
+  sheet["!cols"] = [16, 30, 42, 23, 20, 24, 23, 20, ...exportedCriteria.map(() => 18)].map((wch) => ({ wch }));
+  sheet["!autofilter"] = { ref: `A1:H${rows.length + 1}` };
+  xlsx.utils.book_append_sheet(workbook, sheet, review.approved ? "Điểm rèn luyện" : "Điểm rèn luyện - Tạm tính");
+  const filename = [semester, review.branch, ...(review.approved ? [] : ["tam-tinh"])].join("-").replace(/[<>:"/\\|?*]/g, "-");
   xlsx.writeFile(workbook, "diem-ren-luyen-" + filename + ".xlsx");
 }
 
@@ -61,7 +67,7 @@ async function exportFacultyScores(reviews: Review[], semester: string) {
         "Họ tên": score.name,
         "Chi đoàn": review.branch_class,
         "Trạng thái phiếu": score.submitted === false ? "Chưa nộp" : "Đã nộp",
-        "Điểm tự chấm đã nộp": score.submitted === false ? "" : score.selfScore,
+        "Điểm tự chấm đã nộp": score.selfScore ?? 0,
         "Điểm chi đoàn chấm": score.score,
         "Điểm BTV duyệt": review.approved_at || approved.has(score.mssv) ? publishedScoreFor(review, score.mssv) ?? "" : "",
         "Chi tiết": score.details ?? {},
@@ -69,7 +75,9 @@ async function exportFacultyScores(reviews: Review[], semester: string) {
     };
   });
 
-  const overview = groups.flatMap(({ rows }) => rows.map(({ "Chi tiết": details, ...row }) => row));
+  const overview = groups.flatMap(({ rows }) => rows.map((row) =>
+    Object.fromEntries(Object.entries(row).filter(([column]) => column !== "Chi tiết")),
+  ));
   xlsx.utils.book_append_sheet(workbook, xlsx.utils.json_to_sheet(overview), "Tổng hợp ĐRL");
   const usedNames = new Set(["tổng hợp đrl"]);
   for (const { branch, rows } of groups) {
@@ -89,17 +97,46 @@ async function exportFacultyScores(reviews: Review[], semester: string) {
 
 export function useBranchReviews(semester: string, refresh = 0) {
   const [result, setResult] = useState<{ semester: string; data?: Review[]; error?: string }>();
+  const request = useRef(0);
   useEffect(() => {
     if (!semester) return;
     let active = true;
-    const load = () => getBranchReviews(semester).then((value) => {
-      if (active) setResult({ semester, ...value });
-    }).catch((err: Error) => { if (active) setResult({ semester, error: err.message }); });
+    const load = async () => {
+      const id = ++request.current;
+      try {
+        const value = await getBranchReviews(semester);
+        if (!active || request.current !== id) return;
+        if (value.error) throw new Error(value.error);
+        setResult({ semester, ...value });
+      } catch (err) {
+        if (active && request.current === id) setResult((previous) => ({
+          semester, data: previous?.semester === semester ? previous.data : undefined,
+          error: err instanceof Error ? err.message : "Không tải được bảng điểm.",
+        }));
+      }
+    };
     void load();
     const timer = window.setInterval(load, 30000);
     return () => { active = false; window.clearInterval(timer); };
   }, [semester, refresh]);
-  return result?.semester === semester ? result : undefined;
+  function replaceReview(updated: Review) {
+    ++request.current;
+    setResult((previous) => previous?.semester === semester && previous.data ? {
+      ...previous, error: undefined,
+      data: previous.data.map((row) => row.branch_class === updated.branch_class ? updated : row),
+    } : previous);
+  }
+  function updateTotals(branch: string, mssv: string, selfTotal: number, branchTotal: number) {
+    setResult((previous) => previous?.semester === semester && previous.data ? {
+      ...previous,
+      data: previous.data.map((review) => review.branch_class !== branch || !("published_scores" in review) || !review.scores ? review : {
+        ...review,
+        scores: (review.scores as Score[]).map((entry) => entry.mssv === mssv
+          ? { ...entry, selfScore: selfTotal, score: branchTotal } : entry),
+      }),
+    } : previous);
+  }
+  return result?.semester === semester ? { ...result, updateTotals, replaceReview } : undefined;
 }
 
 export function FacultyReviews({ semester, onApproved }: {
@@ -111,26 +148,81 @@ export function FacultyReviews({ semester, onApproved }: {
   const [pending, setPending] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [selected, setSelected] = useState<{ branch: string; mssv: string } | null>(null);
+  const [savedMember, setSavedMember] = useState("");
+  const [edit, setEdit] = useState<{ branch: string; expected: Score; self: string; graded: string }>();
+  const [editError, setEditError] = useState("");
+  const [approval, setApproval] = useState<{ branch: string; mssv?: string; undo: boolean }>();
+  const [notice, setNotice] = useState<Notice>();
 
-  async function approve(branch: string, member?: Score) {
-    const message = member
-      ? `Duyệt và công bố điểm cho ${member.name} (${member.mssv})?`
-      : `Duyệt và công bố toàn bộ điểm trong bảng đã gửi của chi đoàn ${branch}?`;
-    if (!confirm(message)) return;
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(undefined), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  function cancelEdit() {
+    setEdit(undefined);
+    setEditError("");
+  }
+
+  async function saveTotals() {
+    if (!edit || pending) return;
+    const { branch, expected, self, graded } = edit;
+    const [selfTotal, branchTotal] = [self, graded].map((text) =>
+      /^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text.trim()) ? Number(text.replace(",", ".")) : NaN);
+    if (![selfTotal, branchTotal].every((n) => Number.isFinite(n) && n >= 0 && n <= 100)) {
+      setEditError("Nhập đủ hai điểm từ 0 đến 100.");
+      return;
+    }
+    if (selfTotal === expected.selfScore && branchTotal === expected.score) return cancelEdit();
+    setPending(true);
+    setEditError("");
+    try {
+      const response = await saveFacultyScores(semester, branch, expected.mssv, {
+        mode: "totals", expected, selfTotal, branchTotal,
+      });
+      if (response.error) setEditError(response.error);
+      else {
+        result?.updateTotals(branch, expected.mssv, selfTotal, branchTotal);
+        cancelEdit();
+        setSavedMember(expected.mssv);
+      }
+      setRefresh((value) => value + 1);
+    } catch {
+      setEditError("Chưa xác nhận được kết quả lưu. Hãy kiểm tra kết nối và thử lại.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function approve(branch: string, member?: Score, undo = false) {
+    if (pending || edit || !result) return;
+    const target = member ? `${member.name} (${member.mssv})` : `Chi đoàn ${branch}`;
+    const action = undo ? "hủy duyệt" : "duyệt";
+    setApproval({ branch, mssv: member?.mssv, undo });
+    setNotice(undefined);
+    setSavedMember("");
     setPending(true);
     setError("");
     try {
       const response = await changeBranchReview({
-        semester, branch, action: member ? "approve_student" : "approve", mssv: member?.mssv,
+        semester, branch, mssv: member?.mssv,
+        action: undo ? (member ? "unapprove_student" : "unapprove") : (member ? "approve_student" : "approve"),
       });
-      if (response.error) setError(response.error);
-      else {
-        setRefresh((value) => value + 1);
+      if ("review" in response && response.review) result.replaceReview(response.review);
+      if (response.error || !("review" in response) || !response.review) {
+        setNotice({ type: "error", title: `Chưa thể ${action} điểm`,
+          message: response.error || "Chưa xác minh được kết quả. Hãy tải lại bảng điểm." });
+      } else {
+        setNotice({ type: "success", title: undo ? "Hủy duyệt thành công" : "Duyệt điểm thành công", message: target });
         onApproved?.();
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể duyệt bảng điểm.");
+    } catch {
+      setNotice({ type: "error", title: `Chưa xác nhận được kết quả ${action}`,
+        message: "Mất kết nối hoặc máy chủ chưa phản hồi. Đang tải lại bảng điểm để kiểm tra." });
+      setRefresh((value) => value + 1);
     } finally {
+      setApproval(undefined);
       setPending(false);
     }
   }
@@ -156,6 +248,7 @@ export function FacultyReviews({ semester, onApproved }: {
   }, { approved: 0, pending: 0 });
   return (
     <>
+    {notice && <SiteNotice notice={notice} onClose={() => setNotice(undefined)} />}
     {result?.data && (
       <WorkspaceStats items={[
         { label: "Chi đoàn đã gửi", value: reviews.length, icon: "users" },
@@ -166,17 +259,24 @@ export function FacultyReviews({ semester, onApproved }: {
     <section className="mb-4 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-slate-800">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-bold text-[#004A52]">Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa</h2>
-        <button type="button" disabled={exporting || !result?.data?.length} onClick={exportAll} className="rounded-lg border border-teal-200 px-3 py-2 text-xs font-bold text-teal-800 disabled:opacity-50">
+        <button type="button" disabled={pending || !!edit || exporting || !result?.data?.length} onClick={exportAll} className="rounded-lg border border-teal-200 px-3 py-2 text-xs font-bold text-teal-800 disabled:opacity-50">
           {exporting ? "Đang xuất..." : "Xuất ĐRL toàn khoa"}
         </button>
       </div>
+      <p className="text-xs text-slate-600">Sửa tổng điểm ngay trong bảng sẽ giữ nguyên điểm từng tiêu chí. Để sửa từng mục, chọn “Xem / sửa điểm”.</p>
       {(error || result?.error) && <p role="alert" className="text-xs text-red-700">{error || result?.error}</p>}
+      {edit && <div className="flex flex-wrap items-center gap-3 text-xs text-amber-900">
+        Đang sửa {edit.expected.name} ({edit.expected.mssv})
+        <button type="button" disabled={pending} onClick={cancelEdit} className="font-bold underline">Hủy sửa</button>
+      </div>}
+      {savedMember && <p role="status" className="text-xs text-teal-800">Đã lưu điểm cho {savedMember}. Phiếu vẫn chờ BTV duyệt.</p>}
       {!result && <p role="status" className="text-sm text-slate-600">Đang tải bảng điểm các chi đoàn...</p>}
       {result?.data?.length === 0 && <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600">Học kỳ này chưa có chi đoàn gửi bảng điểm.</p>}
       {result?.data?.map((review) => {
         const scores = review.scores as Score[];
         const approved = new Set<string>(review.approved_mssvs);
         const approvedCount = review.approved_at ? scores.length : approved.size;
+        const busy = approval?.branch === review.branch_class ? approval : null;
         return (
           <details key={review.branch_class} className="staff-disclosure rounded-xl border border-slate-200 p-3 text-xs">
             <summary className="cursor-pointer font-bold text-[#004A52]">
@@ -188,34 +288,80 @@ export function FacultyReviews({ semester, onApproved }: {
                 <thead className="bg-slate-50 text-slate-700"><tr><th className="p-2">MSSV</th><th className="p-2">Họ tên</th><th className="p-2">Phiếu ĐRL</th><th className="p-2">Tự chấm đã nộp</th><th className="p-2">Chi đoàn chấm</th><th className="p-2">BTV duyệt</th><th className="p-2">Chi tiết</th></tr></thead>
                 <tbody>{scores.map((score) => {
                   const publishedScore = publishedScoreFor(review, score.mssv);
+                  const changing = busy && (!busy.mssv || busy.mssv === score.mssv);
+                  const showUndo = changing ? !busy.undo : Boolean(review.approved_at || approved.has(score.mssv));
+                  const active = edit?.branch === review.branch_class && edit?.expected.mssv === score.mssv;
+                  const editable = !review.approved_at && !approved.has(score.mssv);
+                  function totalInput(field: "self" | "graded") {
+                    const original = field === "self" ? score.selfScore : score.score;
+                    if (!editable) return original ?? 0;
+                    return <input type="text" inputMode="decimal" disabled={pending || (!!edit && !active)}
+                      aria-label={`${field === "self" ? "Tự chấm" : "Chi đoàn chấm"} · ${score.name} (${score.mssv})`}
+                      className="w-20 max-w-full rounded-lg border border-teal-200 bg-white px-2 py-1.5 text-center tabular-nums focus:border-teal-700 max-sm:min-h-11"
+                      value={active && edit ? edit[field] : original ?? 0}
+                      onFocus={(event) => event.currentTarget.select()}
+                      onChange={(event) => {
+                        setSavedMember("");
+                        setError("");
+                        setEditError("");
+                        setEdit({ ...(edit ?? { branch: review.branch_class, expected: score,
+                          self: String(score.selfScore ?? 0), graded: String(score.score ?? 0) }), [field]: event.target.value });
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") cancelEdit();
+                        if (event.key === "Enter" && active) void saveTotals();
+                      }} />;
+                  }
                   return (
                     <tr key={score.mssv} className={`border-t border-slate-100 ${score.selfScore > 0 || score.score > 0 ? "bg-emerald-50 hover:bg-emerald-100/70" : "hover:bg-slate-50"}`}>
                       <td className="p-2" data-label="MSSV">{score.mssv}</td>
                       <td className="p-2 font-bold" data-label="Họ tên">{score.name}</td>
                       <td className="p-2" data-label="Phiếu ĐRL">{score.submitted === false ? "Chưa nộp" : "Đã nộp"}</td>
-                      <td className="p-2" data-label="Tự chấm đã nộp">{score.submitted === false ? "—" : (score.selfScore ?? "—")}</td>
-                      <td className="p-2" data-label="Chi đoàn chấm">{score.score ?? "—"}</td>
+                      <td className="p-2" data-label="Tự chấm đã nộp">{totalInput("self")}</td>
+                      <td className="p-2" data-label="Chi đoàn chấm">{totalInput("graded")}</td>
                       <td className="p-2" data-label="BTV duyệt">
-                        {review.approved_at || approved.has(score.mssv)
-                          ? <span className="font-semibold text-teal-700">
-                            {publishedScore === null
-                              ? "Đã duyệt · Chưa có điểm công bố" : `Đã duyệt · ${publishedScore} đ`}
-                          </span>
-                          : <button type="button" disabled={pending} aria-label={`Duyệt điểm cho ${score.name} (${score.mssv})`} onClick={() => approve(review.branch_class, score)} className="rounded-lg border border-teal-200 px-2 py-1 font-bold text-teal-800 disabled:opacity-50">Duyệt</button>}
+                        {active ? <div className="space-y-1">
+                          <button type="button" disabled={pending} onClick={saveTotals} className="rounded-lg bg-[#007A87] px-3 py-2 font-bold text-white">{pending ? "Đang lưu…" : "Lưu điểm"}</button>
+                          {editError && <p role="alert" className="max-w-48 text-red-700">{editError}</p>}
+                        </div> : <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" disabled={pending || !!edit} aria-busy={!!changing}
+                            onClick={() => approve(review.branch_class, score, showUndo)}
+                            aria-label={`${showUndo ? "Hủy duyệt" : "Duyệt"} điểm cho ${score.name} (${score.mssv})`}
+                            className={`min-w-24 whitespace-nowrap rounded-lg border px-2 py-1 font-bold max-sm:min-h-11 disabled:opacity-60 ${showUndo
+                              ? "border-red-200 bg-red-50 text-red-700" : "border-teal-200 bg-white text-teal-800"}`}>
+                            {showUndo ? "Hủy duyệt" : "Duyệt"}
+                          </button>
+                          {showUndo && !changing && <span className="font-semibold text-teal-700">
+                            {publishedScore === null ? "Chưa có điểm công bố" : `${publishedScore} đ`}
+                          </span>}
+                        </div>}
                       </td>
                       <td className="p-2">
-                        <button type="button" aria-label={`Xem phiếu của ${score.name} (${score.mssv})`} onClick={() => setSelected({ branch: review.branch_class, mssv: score.mssv })} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#007A87] hover:bg-teal-50">Xem phiếu</button>
+                        {active ? <button type="button" disabled={pending} onClick={cancelEdit} className="rounded-lg border border-slate-300 px-3 py-2 font-bold">Hủy</button> :
+                        <button type="button" disabled={pending || !!edit} onClick={() => { setSavedMember(""); setSelected({ branch: review.branch_class, mssv: score.mssv }); }} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#007A87] hover:bg-teal-50 disabled:opacity-50">
+                          {editable ? "Xem / sửa điểm" : "Xem phiếu"}
+                          <span className="sr-only"> của {score.name} ({score.mssv})</span>
+                        </button>}
                       </td>
                     </tr>
                   );
                 })}</tbody>
               </table>
             </div>
-            {!review.approved_at && <button type="button" disabled={pending} onClick={() => approve(review.branch_class)} className="mt-3 rounded-lg bg-[#007A87] px-3 py-2 font-bold text-white disabled:opacity-50">Duyệt cả lớp</button>}
+            <button type="button" disabled={pending || !!edit} onClick={() => approve(review.branch_class, undefined, !!review.approved_at)}
+              className="mt-3 rounded-lg bg-[#007A87] px-3 py-2 font-bold text-white disabled:opacity-50">
+              {(busy && !busy.mssv ? !busy.undo : review.approved_at) ? "Hủy duyệt cả lớp" : "Duyệt cả lớp"}
+            </button>
           </details>
         );
       })}
-      {selected && <FacultySubmissionDialog semester={semester} branch={selected.branch} mssv={selected.mssv} onClose={() => setSelected(null)} />}
+      {selected && <FacultySubmissionDialog semester={semester} branch={selected.branch} mssv={selected.mssv} onClose={() => setSelected(null)}
+        onSaved={() => {
+          setSavedMember(selected.mssv);
+          setSelected(null);
+          setError("");
+          setRefresh((value) => value + 1);
+        }} />}
     </section>
     </>
   );

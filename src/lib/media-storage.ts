@@ -1,3 +1,5 @@
+import { currentProofUrl } from "./media-urls";
+
 export type MediaStorageGroup = "minhchung" | "avatar" | "file" | "web";
 
 const IMAGE_EXTENSION = /\.(?:avif|bmp|gif|heic|heif|ico|jpe?g|jfif|png|svg|tiff?|webp)$/i;
@@ -117,7 +119,7 @@ export async function deleteMediaFile(url: string) {
   const apiBase = (process.env.NEXT_PUBLIC_MEDIA_STORAGE_API_URL || "https://media.khanhduy.id.vn").replace(/\/$/, "");
   const apiKey = process.env.NEXT_PUBLIC_MEDIA_STORAGE_API_KEY;
   if (!apiKey) throw new Error("Chưa cấu hình NEXT_PUBLIC_MEDIA_STORAGE_API_KEY cho xóa tệp.");
-  const parsed = new URL(url);
+  const parsed = currentProofUrl(new URL(url));
   const match = parsed.pathname.match(/^\/api\/v1\/(minhchung|avatar|file|web)\/(?:stream|thumbnail)\/([A-Za-z0-9_-]+)$/);
   const group = match?.[1] || parsed.pathname.match(/^\/api\/v1\/(minhchung|avatar|file|web)\/(?:stream|thumbnail)$/)?.[1];
   const fileId = match?.[2] || parsed.searchParams.get("id") || parsed.searchParams.get("fileId");

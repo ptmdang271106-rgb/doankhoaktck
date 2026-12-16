@@ -1,5 +1,6 @@
 "use client";
 
+import SiteNotice from "@/components/SiteNotice";
 import { criterionProofPoints, criterionScore, drlFormProofSource, getProofCriterionId, groupProofsByCriterion, isCriterionProof, isDrlFormAttachment, readExtraPoints, scoredProofSource } from "@/lib/drl-proof-scores";
 import { semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
 import { siteImages } from "@/lib/site-images";
@@ -13,6 +14,7 @@ import { getDRLScoreSummary } from "@/lib/drl-status";
 import { criterionCode, DRL_SECTIONS_FULL, getDrlSectionScore, getDrlTotalScore, readDrlCriterionInput, type DRLCriterionItem } from "@/lib/drl-criteria";
 import Footer from "@/components/Footer";
 import { deleteProofFromStorage, uploadProofToGoogleDrive } from "@/lib/proof-storage";
+import { isStoredProof } from "@/lib/media-urls";
 import { useDrlDraftSync } from "./useDrlDraftSync";
 import { notifyDrlSubmission } from "./draft-actions";
 import { sameDrlSubmission } from "@/lib/drl-draft";
@@ -108,8 +110,10 @@ export default function CongDRLPage() {
   const [selectedSemester, setSelectedSemester] = useState("");
   const [portalStatus, setPortalStatus] = useState<{ semester: string; open: boolean; branchLocked: boolean; error?: string }>();
   const selectedPortal = portalStatus?.semester === selectedSemester ? portalStatus : undefined;
-  const isSemesterOpen = selectedPortal?.open === true;
-  const closedPortalMessage = selectedPortal?.error || (selectedPortal ? "Cổng nộp phiếu của học kỳ đang đóng." : "Đang kiểm tra cổng nộp phiếu.");
+  const isSemesterOpen = selectedPortal?.open === true && !selectedPortal.branchLocked;
+  const branchClosedMessage = "Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa. Cổng nộp phiếu đã khóa.";
+  const closedPortalMessage = selectedPortal?.branchLocked ? branchClosedMessage
+    : selectedPortal?.error || (selectedPortal ? "Cổng nộp phiếu của học kỳ đang đóng." : "Đang kiểm tra cổng nộp phiếu.");
 
   const [proofs, setProofs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -122,9 +126,7 @@ export default function CongDRLPage() {
   const [submittingForm, setSubmittingForm] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const selectedProofCriterion = proofCriteriaById.get(proofCriterionId) ?? PROOF_CATEGORY_SECTIONS[0].items[0];
-  const uploadedProofCount = proofUrls(proofUrl).filter((url) =>
-    /^https?:\/\/(?:res\.cloudinary\.com|media\.khanhduy\.id\.vn)\//i.test(url),
-  ).length;
+  const uploadedProofCount = proofUrls(proofUrl).filter(isStoredProof).length;
 
   const [itemProofs, setItemProofs] = useState<{ [key: string]: string }>({});
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
@@ -244,10 +246,10 @@ export default function CongDRLPage() {
       const now = Date.now();
       const branchLocked = !lock.error && lock.data === true;
       const date = semester.data;
-      const error = semester.error ? "Không kiểm tra được cổng nộp phiếu. Vui lòng tải lại trang." : undefined;
+      const error = semester.error || lock.error ? "Không kiểm tra được cổng nộp phiếu. Vui lòng tải lại trang." : undefined;
       const open = !error && Boolean(date?.is_active && now >= semesterBoundary(date.start_date) && now < semesterCloseTime(date));
       setPortalStatus((previous) => {
-        if (error && previous?.semester === selectedSemester && !previous.error) return previous;
+        if (error && previous?.semester === selectedSemester && previous.branchLocked) return previous;
         return { semester: selectedSemester, open, branchLocked, error };
       });
     }
@@ -785,6 +787,13 @@ export default function CongDRLPage() {
       const proofItemIds = new Set([...Object.keys(linksToSubmit), ...Object.keys(proofLinksToSubmit)]);
       const mssv = currentUser.mssv;
       const semesterId = selectedSemester;
+      const lock = await supabase.rpc("drl_branch_portal_locked", { p_semester: semesterId, p_class: currentUser.studentClass || "" });
+      if (lock.error || typeof lock.data !== "boolean") throw new Error("Chưa kiểm tra được trạng thái gửi của chi đoàn. Vui lòng thử lại.");
+      if (lock.data) {
+        setPortalStatus({ semester: semesterId, open: false, branchLocked: true });
+        setNotice({ type: "error", title: "Cổng nộp phiếu đã khóa", message: branchClosedMessage });
+        return;
+      }
       const submission = {
         student_name: currentUser.fullName,
         student_class: currentUser.studentClass,
@@ -840,7 +849,6 @@ export default function CongDRLPage() {
           key: `${mssv}:${semesterId}`,
           row: savedRow,
         });
-        setPortalStatus((previous) => previous?.semester === semesterId ? { ...previous, branchLocked: false } : previous);
         draftSync.clear();
         void notifyDrlSubmission(mssv, semesterId).catch(() => undefined);
         try {
@@ -1489,30 +1497,13 @@ export default function CongDRLPage() {
       </div>
 
       {notice && (
-        <div role="status" aria-live="polite" className="fixed right-3 top-3 z-[90] w-[calc(100%-1.5rem)] max-w-md sm:right-5 sm:top-5">
-          <div className={`overflow-hidden rounded-2xl border bg-white shadow-2xl ${notice.type === "success" ? "border-emerald-200" : "border-red-200"}`}>
-            <div className="flex items-start gap-3 p-4">
-              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${notice.type === "success" ? "bg-emerald-100 text-emerald-600" : "bg-red-100 text-red-600"}`}>
-                {notice.type === "success" ? (
-                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m5 12 4 4L19 6" /></svg>
-                ) : (
-                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path strokeLinecap="round" d="M12 8v5m0 3h.01" /><circle cx="12" cy="12" r="9" /></svg>
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className={`text-sm font-black ${notice.type === "success" ? "text-emerald-800" : "text-red-800"}`}>{notice.title}</h3>
-                <p className="mt-1 whitespace-pre-line text-xs leading-5 text-slate-600">{notice.message}</p>
-                {notice.criterionId && (
-                  <button type="button" onClick={() => notice.criterionId && openFormCriterion(notice.criterionId)} className="mt-2 text-xs font-bold text-[#007A87] hover:underline">
-                    Xem mục {criterionCode(notice.criterionId)} trong phiếu ĐRL
-                  </button>
-                )}
-              </div>
-              <button type="button" onClick={() => setNotice(null)} aria-label="Đóng thông báo" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700">×</button>
-            </div>
-            <div className={`h-1 ${notice.type === "success" ? "bg-emerald-500" : "bg-red-500"}`} />
-          </div>
-        </div>
+        <SiteNotice notice={notice} onClose={() => setNotice(null)}>
+          {notice.criterionId && (
+            <button type="button" onClick={() => notice.criterionId && openFormCriterion(notice.criterionId)} className="mt-2 text-xs font-bold text-[#007A87] hover:underline">
+              Xem mục {criterionCode(notice.criterionId)} trong phiếu ĐRL
+            </button>
+          )}
+        </SiteNotice>
       )}
 
       {(pendingProofToDelete || pendingSavedProof) && (

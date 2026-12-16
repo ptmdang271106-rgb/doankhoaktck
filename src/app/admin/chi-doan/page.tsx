@@ -1,7 +1,7 @@
 "use client";
 
 import BranchOfficers from "../BranchOfficers";
-import { approvedScoreFile, useBranchReviews } from "../BranchReviews";
+import { exportBranchScores, useBranchReviews } from "../BranchReviews";
 import { changeBranchReview, getStaffIdentity, updateBranchProof } from "../branch-actions";
 import { branchRanks, branchReviewDuration, semesterBoundary, semesterCloseTime, type BranchRank } from "@/lib/branch-workflow";
 import { endImageSession } from "@/app/dang-nhap/actions";
@@ -18,6 +18,7 @@ import { getDRLScoreSummary, readDrlScore } from "@/lib/drl-status";
 import { getEventQr } from "@/lib/event-qr";
 import CriterionReview from "./CriterionReview";
 import CriterionScoreInput from "./CriterionScoreInput";
+import { confirmLatestGrade, gradeVersion } from "./grade-sync";
 import StaffWorkspace, { WorkspaceStats, type StaffNavItem } from "../StaffWorkspace";
 
 const itemIdsByCode = new Map(DRL_SECTIONS_FULL.flatMap((section) =>
@@ -94,6 +95,7 @@ export default function ChiDoanDashboard() {
   const [reviewRefresh, setReviewRefresh] = useState(0);
   const [savingReview, setSavingReview] = useState(false);
   const [workflowError, setWorkflowError] = useState("");
+  const [exportingScores, setExportingScores] = useState(false);
   const [scoreSaveError, setScoreSaveError] = useState("");
   const [scoreSaveSuccess, setScoreSaveSuccess] = useState(false);
   const branchReviews = useBranchReviews(currentOfficer ? reviewSemester : "", reviewRefresh);
@@ -124,7 +126,6 @@ export default function ChiDoanDashboard() {
     : !canGrade ? "Đã hết 48 giờ dành cho chi đoàn chấm điểm."
     : selectedScores.status === "Chưa nộp" ? "Đoàn viên chưa nộp phiếu ở học kỳ này."
     : selectedScores.status === "Đã duyệt" ? "Phiếu này đã được duyệt."
-    : selectedEntry?.submission_revision !== studentSubmission?.submission_revision ? "Phiếu đã thay đổi. Hãy mở lại phiếu để chấm bản mới."
     : "";
 
   async function sendReview() {
@@ -459,17 +460,18 @@ export default function ChiDoanDashboard() {
   const chuaNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Chưa nộp").length;
   const daNopCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã nộp").length;
   const daDuyetCount = studentsInClass.filter(st => getDRLStatus(getStudentSub(st.mssv)) === "Đã duyệt").length;
-  const gradedCount = studentsInClass.filter(st => {
+  const ungraded = studentsInClass.filter(st => {
     const submission = getStudentSub(st.mssv);
-    return getDRLStatus(submission) === "Đã nộp" && submission?.branch_score != null;
-  }).length;
+    return getDRLStatus(submission) === "Đã nộp" && submission?.branch_score == null;
+  });
+  const gradedCount = daNopCount - ungraded.length;
 
   const sendUnavailable = currentOfficer?.branchRank !== "secretary" ? "Chỉ tài khoản Bí thư được gửi bảng điểm."
     : attendanceNow < startsAt ? "Học kỳ chưa bắt đầu."
     : !branchReviews?.data ? "Đang kiểm tra bảng điểm."
     : studentsInClass.length === 0 ? "Chi đoàn chưa có đoàn viên để gửi bảng điểm."
     : criterionEdits ? "Hãy lưu các điểm đã chỉnh theo tiêu chí trước khi gửi."
-    : gradedCount < daNopCount ? "Hãy lưu điểm cho các phiếu đã nộp trước khi gửi."
+    : ungraded.length ? `Còn ${ungraded.length} phiếu cần chấm và lưu trước khi gửi. ${ungraded.slice(0, 3).map(st => st.mssv).join(", ")}${ungraded.length > 3 ? "…" : ""}`
     : "";
 
   const reviewStatus = (submission: any) => getDRLWorkflowStatus(submission, Boolean(branchReview));
@@ -602,13 +604,28 @@ export default function ChiDoanDashboard() {
 
   const handleSaveBranchScore = async () => {
     const request = reviewRequest.current;
-    if (!selectedStudent || !studentSubmission || !reviewScores || gradeUnavailable || savingReview) return;
+    if (!selectedStudent || !studentSubmission || !reviewScores || grandOfficerTotalScore === null || gradeUnavailable || savingReview) return;
     setSavingReview(true);
     setScoreSaveError("");
     setScoreSaveSuccess(false);
     try {
+      const { data: latest, error: readError } = await supabase.from("drl_submissions")
+        .select("submission_revision,branch_score,branch_scores_detail,final_score,status")
+        .eq("mssv", selectedStudent.mssv).eq("semester_id", reviewSemester).maybeSingle();
+      if (request !== reviewRequest.current) return;
+      if (readError || !latest) throw new Error("Không kiểm tra được phiên bản phiếu hiện tại.");
+      if (latest.status !== studentSubmission.status || JSON.stringify(gradeVersion(latest)) !== JSON.stringify(gradeVersion(studentSubmission))) {
+        if (window.confirm("Phiếu trên máy chủ vừa thay đổi. Dùng bản mới nhất và bỏ các chỉnh sửa chưa lưu của phiếu này để kiểm tra lại?")) {
+          await handleSelectStudent(selectedStudent);
+        } else {
+          setScoreSaveError("Đã giữ bản đang chỉnh, chưa lưu.");
+        }
+        return;
+      }
+      if (!confirmLatestGrade(selectedStudent.full_name, latest.final_score, grandOfficerTotalScore)) return;
       const { error } = await changeBranchReview({
         semester: reviewSemester, action: "grade", mssv: selectedStudent.mssv, scores: reviewScores,
+        expected: gradeVersion(latest),
         submissionRevision: studentSubmission.submission_revision, rejected: rejectedIds,
       });
       if (error) {
@@ -617,6 +634,7 @@ export default function ChiDoanDashboard() {
       }
       const savedSubmission = {
         ...studentSubmission,
+        final_score: null,
         branch_score: grandOfficerTotalScore,
         branch_scores_detail: rejectedIds.length
           ? { ...reviewScores, __rejected: rejectedIds }
@@ -693,7 +711,27 @@ export default function ChiDoanDashboard() {
                     {sendUnavailable && <p className="text-xs text-slate-600">{sendUnavailable}</p>}
                   </div>
                 )}
-                {branchReview?.approved_at && <button onClick={() => void approvedScoreFile(reviewSemester).catch((err: Error) => setWorkflowError(err.message))} className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white">Xuất Excel điểm chi đoàn</button>}
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    disabled={exportingScores || savingReview || savingCriteria}
+                    onClick={async () => {
+                      setWorkflowError("");
+                      setExportingScores(true);
+                      try {
+                        await exportBranchScores(reviewSemester);
+                      } catch (error) {
+                        setWorkflowError(error instanceof Error ? error.message : "Không xuất được bảng điểm chi đoàn.");
+                      } finally {
+                        setExportingScores(false);
+                      }
+                    }}
+                    className="rounded-xl bg-[#007A87] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {exportingScores ? "Đang xuất..." : "Xuất Excel điểm chi đoàn"}
+                  </button>
+                  {!branchReview?.approved_at && <p className="text-xs text-slate-600">Bảng tạm tính chỉ gồm điểm đã lưu.</p>}
+                </div>
               </section>
             )}
             {activeSection === "officers" && currentOfficer.branchRank !== "secretary" && (

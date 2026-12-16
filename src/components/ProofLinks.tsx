@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import { currentProofUrl } from "@/lib/media-urls";
 
 const imageExtension = /\.(?:jpe?g|jfif|png|webp|gif|avif|heic|heif|bmp|tiff?|ico|svg)$/i;
 const mediaPath = /^(\/api\/v1\/(?:minhchung|avatar|file|web)\/)(stream|thumbnail)(?=\/|$)/i;
@@ -12,7 +13,8 @@ function proofPreviewSources(url: URL, thumbnail: boolean) {
     const alternate = new URL(original);
     const isThumbnail = media[2].toLowerCase() === "thumbnail";
     alternate.pathname = url.pathname.replace(mediaPath, media[1] + (isThumbnail ? "stream" : "thumbnail"));
-    return thumbnail === isThumbnail ? [original, alternate.href] : [alternate.href, original];
+    const variants = thumbnail === isThumbnail ? [url, alternate] : [alternate, url];
+    return [...new Set([...variants, ...variants.map(currentProofUrl)].map((source) => source.href))];
   }
   if (url.hostname === "lh3.googleusercontent.com") {
     const fullSize = new URL(original);
@@ -121,9 +123,14 @@ export function ProofLinks({ value, onRemove }: { value?: string; onRemove?: (ur
             label={selected.label}
             fallback={<div className="space-y-2 px-2 py-3 text-sm text-slate-700">
               <p role="alert">Không tải được bản xem trước minh chứng.</p>
-              <a href={selectedSources[0]} target="_blank" rel="noreferrer" className="font-bold text-teal-800 underline">
+              <a href={currentProofUrl(new URL(selectedSources[0])).href} target="_blank" rel="noreferrer" className="font-bold text-teal-800 underline">
                 Mở tệp minh chứng
               </a>
+              {currentProofUrl(selected.url).href !== selected.url.href && (
+                <a href={selectedSources[0]} target="_blank" rel="noreferrer" className="block font-bold text-teal-800 underline">
+                  Mở liên kết gốc
+                </a>
+              )}
             </div>}
           />
         </div>}
