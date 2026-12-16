@@ -59,6 +59,7 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
   if (!apiKey) throw new Error("Chưa cấu hình NEXT_PUBLIC_MEDIA_STORAGE_API_KEY cho upload trực tiếp.");
 
   let folderId = "";
+  let folderCreationFailed = false;
   if (folder.trim()) {
     const folderResponse = await fetch(`${apiBase}/api/v1/${storageGroup}/create`, {
       method: "POST",
@@ -66,10 +67,15 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
       body: JSON.stringify({ folder: folder.trim() }),
     });
     const folderResult = await folderResponse.json().catch(() => null);
-    if (!folderResponse.ok || typeof folderResult?.folderId !== "string") {
-      throw new Error(folderResult?.error || "Không tạo được thư mục Media.");
+    if (folderResponse.ok && typeof folderResult?.folderId === "string" && folderResult.folderId.trim()) {
+      folderId = folderResult.folderId;
+    } else if (storageGroup === "minhchung" && folderResponse.status >= 500) {
+      // The API can store proof files in the group's default folder when creation fails.
+      folderCreationFailed = true;
+    } else {
+      const message = typeof folderResult?.error === "string" ? folderResult.error : "Không tạo được thư mục Media.";
+      throw new Error(`${message} (HTTP ${folderResponse.status})`);
     }
-    folderId = folderResult.folderId;
   }
 
   const body = new FormData();
@@ -89,7 +95,11 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
   const displayUrl = preferStream
     ? (streamUrl || thumbnailUrl || responseUrl)
     : isImageFile(preparedFile) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);
-  if (!response.ok || !displayUrl) throw new Error(result?.error || "Không tải được tệp lên Media API.");
+  if (!response.ok || !displayUrl) {
+    const message = typeof result?.error === "string" ? result.error : "Không tải được tệp lên Media API.";
+    const stage = folderCreationFailed ? "Tải vào thư mục minh chứng mặc định" : "Tải tệp";
+    throw new Error(`${stage} (HTTP ${response.status}). ${message}`);
+  }
   return displayUrl;
 }
 
