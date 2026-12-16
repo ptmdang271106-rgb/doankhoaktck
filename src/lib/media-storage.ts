@@ -40,6 +40,41 @@ function resolveStorageGroup(file: File, requestedGroup: MediaStorageGroup): Med
   return isImageFile(file) ? "web" : "file";
 }
 
+const proofNames = new Set<string>();
+
+function reserveProofName(folder: string, original: string) {
+  const name = original.normalize("NFC").replace(/[\\/\x00-\x1f]/g, "-").trim() || "minh-chung";
+  const dot = name.lastIndexOf(".");
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const extension = name.slice(base.length);
+  const suffix = base.match(/ \(([1-9]\d{0,8})\)$/);
+  const stem = suffix ? base.slice(0, -suffix[0].length) : base;
+  let candidate = name;
+  let index = Number(suffix?.[1] ?? 0);
+  for (;;) {
+    const key = `proof-name:${folder}:${candidate.toLowerCase()}`;
+    let taken = proofNames.has(key);
+    try {
+      taken ||= localStorage.getItem(key) === "1";
+    } catch {
+      // Private browsing may restrict storage. In-flight names still stay distinct.
+    }
+    if (!taken) {
+      proofNames.add(key);
+      return { key, name: candidate };
+    }
+    candidate = `${stem} (${++index})${extension}`;
+  }
+}
+
+function rememberProofName(key: string) {
+  try {
+    localStorage.setItem(key, "1");
+  } catch {
+    // The in-memory reservation lasts until the page is closed.
+  }
+}
+
 function uniqueUploadName(file: File) {
   const extension = file.name.match(/\.[^.]+$/)?.[0] || "";
   const baseName = file.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 80) || "media";
@@ -78,17 +113,62 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
     }
   }
 
-  const body = new FormData();
-  // Keep the original File as-is. The optional third argument only changes
-  // the Drive filename; it does not re-encode, resize, or recompress bytes.
-  body.append("file", preparedFile, uniqueUploadName(preparedFile));
   const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : "";
-  const response = await fetch(`${apiBase}/api/v1/${storageGroup}/upload${query}`, {
+  const uploadUrl = `${apiBase}/api/v1/${storageGroup}/upload${query}`;
+  const scope = folderId ? folder.trim() : "";
+  const isProof = storageGroup === "minhchung";
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const reserved = isProof ? reserveProofName(scope, preparedFile.name) : null;
+    try {
+      const body = new FormData();
+      body.append("file", preparedFile, reserved?.name ?? uniqueUploadName(preparedFile));
+      const { response, result } = await sendMediaFile(uploadUrl, apiKey, body, isProof);
+      if (reserved && isNameConflict(response, result?.error)) {
+        rememberProofName(reserved.key);
+        continue;
+      }
+      const url = uploadedUrl(response, result, apiBase, preparedFile, preferStream, folderCreationFailed);
+      if (reserved) rememberProofName(reserved.key);
+      return url;
+    } catch (error) {
+      if (reserved) proofNames.delete(reserved.key);
+      throw error;
+    }
+  }
+  throw new Error("Tên minh chứng đã tồn tại sau nhiều lần đổi tên. Vui lòng chọn tên khác.");
+}
+
+function isNameConflict(response: Response, message: unknown) {
+  if (response.status === 409) return true;
+  if (response.ok || typeof message !== "string") return false;
+  return /trùng tên|(?:tệp|file|tên).{0,80}đã tồn tại|duplicate file|file.{0,80}already exists/i.test(message);
+}
+
+async function sendMediaFile(uploadUrl: string, apiKey: string, body: FormData, isProof: boolean) {
+  const sendFile = () => fetch(uploadUrl, {
     method: "POST",
     headers: { "X-API-Key": apiKey },
     body,
   });
-  const result = await response.json().catch(() => null);
+  let response = await sendFile();
+  let result = await response.json().catch(() => null);
+  if (isProof && response.status >= 500 && typeof result?.error === "string" && !isNameConflict(response, result.error)) {
+    // Only retry a failure reported by Media. An interrupted connection may have stored the file.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    response = await sendFile();
+    result = await response.json().catch(() => null);
+  }
+  return { response, result };
+}
+
+function uploadedUrl(
+  response: Response,
+  result: { thumbnailUrl?: string; streamUrl?: string; url?: string; error?: string } | null,
+  apiBase: string,
+  preparedFile: File,
+  preferStream: boolean,
+  folderCreationFailed: boolean,
+) {
   const thumbnailUrl = typeof result?.thumbnailUrl === "string" ? normalizeMediaUrl(result.thumbnailUrl.trim(), apiBase) : "";
   const streamUrl = typeof result?.streamUrl === "string" ? normalizeMediaUrl(result.streamUrl.trim(), apiBase) : "";
   const responseUrl = typeof result?.url === "string" ? normalizeMediaUrl(result.url.trim(), apiBase) : "";

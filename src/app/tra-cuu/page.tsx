@@ -515,7 +515,11 @@ export default function CongDRLPage() {
     if (!canEditForm || loading || submittingForm || submittingProof || uploadingItemId) return;
     setUploadingItemId(itemId);
     try {
-      const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
+      let uploadFailed = false;
+      const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => {
+        uploadFailed = true;
+        setNotice({ type: "error", title: "Có tệp tải lên thất bại", message });
+      });
       if (!uploadedUrl) return;
       const record = {
         mssv: currentUser.mssv,
@@ -536,7 +540,9 @@ export default function CongDRLPage() {
       if (error) throw new Error(error.message);
       setProofs(prev => [savedRecords?.[0] || record, ...prev]);
       markDraftDirty();
-      setNotice({ type: "success", title: "Tải minh chứng thành công", message: `Đã đính kèm tệp vào mục ${criterionCode(itemId)}. Bạn có thể nhập điểm trực tiếp trong ô Điểm tiêu chí.` });
+      if (!uploadFailed) {
+        setNotice({ type: "success", title: "Tải minh chứng thành công", message: `Đã đính kèm tệp vào mục ${criterionCode(itemId)}. Bạn có thể nhập điểm trực tiếp trong ô Điểm tiêu chí.` });
+      }
     } catch (error) {
       setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
     } finally {
