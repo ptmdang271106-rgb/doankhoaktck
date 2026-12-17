@@ -7,6 +7,7 @@ import { criterionCode, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlTotalScore 
 import { readDrlScore } from "@/lib/drl-status";
 import { getProofCriterionId } from "@/lib/drl-proof-scores";
 import { changeBranchReview, getBranchCriterionReview } from "../branch-actions";
+import CriterionNote from "@/components/CriterionNote";
 import CriterionScoreInput from "./CriterionScoreInput";
 import { confirmLatestGrade, gradeVersion } from "./grade-sync";
 
@@ -29,6 +30,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
   const [openItem, setOpenItem] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [edits, setEdits] = useState<ScoreEdits>({});
+  const [notes, setNotes] = useState<Record<string, Record<string, string>>>({});
   const [decisions, setDecisions] = useState<Record<string, { approved: boolean; previousScore: number }>>({});
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -95,7 +97,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
             return { student, error: "Phiếu đã thay đổi. Vui lòng tải lại và kiểm tra điểm." };
           }
           const name = `${student.full_name} (${mssv})`;
-          if (current.status !== original.status || JSON.stringify(gradeVersion(current)) !== JSON.stringify(gradeVersion(original))) {
+          if (current.feedback.version !== original.feedback.version || current.status !== original.status || JSON.stringify(gradeVersion(current)) !== JSON.stringify(gradeVersion(original))) {
             if (window.confirm(`${name}\nPhiếu trên máy chủ vừa thay đổi. Dùng bản mới nhất và bỏ các chỉnh sửa chưa lưu của riêng phiếu này để kiểm tra lại?`)) {
               refreshed.add(mssv);
               delete nextEdits[mssv];
@@ -107,19 +109,30 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
           const changes = edits[mssv] ?? {};
           try {
             const scores = getDrlBranchScores({ ...currentScores, ...changes }, current.scores_detail);
-            if (!confirmLatestGrade(name, current.final_score, getDrlTotalScore(scores))) {
-              return { student, error: "Đã giữ điểm cũ, chưa lưu." };
-            }
             const storedRejected = (currentScores as { __rejected?: unknown } | null | undefined)?.__rejected;
             const rejected = Array.isArray(storedRejected)
               ? storedRejected.filter((itemId): itemId is string =>
                 typeof itemId === "string" && (changes[itemId] === undefined || changes[itemId] === 0))
               : [];
+            const rejectedSet = new Set(rejected);
+            for (const id of Object.keys(changes)) {
+              const decision = decisions[JSON.stringify([mssv, id])];
+              if (decision?.approved === false) rejectedSet.add(id);
+              else rejectedSet.delete(id);
+            }
+            const rejectedIds = [...rejectedSet];
+            for (const id of rejectedIds) scores[id] = 0;
+            if (!confirmLatestGrade(name, current.final_score, getDrlTotalScore(scores))) {
+              return { student, error: "Đã giữ điểm cũ, chưa lưu." };
+            }
+            const savedNotes = { ...current.feedback.notes, ...notes[mssv] };
             const result = await changeBranchReview({
-              action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores, rejected, expected: gradeVersion(current),
+              notes: savedNotes, noteVersion: current.feedback.version,
+              action: "grade", semester, mssv, submissionRevision: current.submission_revision, scores, rejected: rejectedIds, expected: gradeVersion(current),
             });
-            const savedDetail = rejected.length ? { ...scores, __rejected: rejected } : scores;
-            return { student, error: result.error, submission: { ...current, final_score: null, branch_score: getDrlTotalScore(scores), branch_scores_detail: savedDetail } };
+            const savedDetail = rejectedIds.length ? { ...scores, __rejected: rejectedIds } : scores;
+            const feedback = { ...current.feedback, notes: savedNotes, version: ("noteVersion" in result && result.noteVersion) || 0 };
+            return { student, error: result.error, submission: { ...current, feedback, final_score: null, branch_score: getDrlTotalScore(scores), branch_scores_detail: savedDetail } };
           } catch {
             return { student, error: "Không lưu được phiếu. Vui lòng thử lại." };
           }
@@ -132,6 +145,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
           }
         }
       }
+      setNotes((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => nextEdits[id])));
       setEdits(nextEdits);
       onDirty(Object.keys(nextEdits).length > 0);
       setSaveFeedback({ saved: savedSubmissions.size, errors });
@@ -157,6 +171,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
   function reloadReview() {
     if (Object.keys(edits).length && !window.confirm("Bỏ các điểm chưa lưu và tải lại bảng điểm?")) return;
     setEdits({});
+    setNotes({});
     setDecisions({});
     onDirty(false);
     setReview(undefined);
@@ -192,18 +207,19 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
               const editedScore = edits[student.mssv]?.[item.id];
               const storedGrade = readDrlScore(submission?.branch_scores_detail?.[item.id], item.allowDeduction);
               const editable = canGrade && status === "Đã nộp";
-              const grade = status === "Chưa nộp" ? 0 : editable
-                ? editedScore ?? (item.fixedScore === undefined ? storedGrade ?? selfScore : selfScore)
-                : storedGrade;
+              const grade = status === "Chưa nộp" ? 0 : editable ? editedScore ?? storedGrade ?? selfScore : storedGrade;
               const rowKey = JSON.stringify([student.mssv, item.id]);
-              const decision = decisions[rowKey];
+              const rejectedIds = submission?.branch_scores_detail?.__rejected;
+              const savedRejected = Array.isArray(rejectedIds) && rejectedIds.includes(item.id);
+              const decision = decisions[rowKey] ?? (savedRejected && editedScore === undefined ? { approved: false, previousScore: selfScore } : undefined);
+              const note = notes[student.mssv]?.[item.id] ?? submission?.feedback.notes[item.id] ?? "";
               const proofs = evidence.get(rowKey) ?? [];
               const links = [submission?.proofs_detail?.[item.id], ...proofs.map((proof) => proof.image)].filter(Boolean).join("\n");
-              return { student, status, selfScore, grade, editedScore, proofs, links, rowKey, decision };
+              return { student, status, selfScore, grade, editedScore, proofs, links, rowKey, decision, note };
             });
             const scoredCount = rows.filter((row) => row.selfScore !== 0).length;
             const visibleRows = showAll ? rows : rows.filter((row) =>
-              row.selfScore !== 0 || (row.grade ?? 0) !== 0 || row.editedScore !== undefined || row.decision || row.links || row.proofs.length,
+              row.selfScore !== 0 || (row.grade ?? 0) !== 0 || row.editedScore !== undefined || row.decision || row.note || row.links || row.proofs.length,
             );
             return (
               <details key={item.id} open={openItem === item.id} className="staff-disclosure rounded-xl border border-slate-200">
@@ -229,7 +245,7 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                     </label>
                     {!visibleRows.length && <p className="py-2 text-sm text-slate-600">Chưa có điểm hoặc minh chứng ở mục này.</p>}
                     <ul className="divide-y divide-slate-200 overflow-hidden rounded-lg">
-                      {visibleRows.map(({ student, status, selfScore, grade, proofs, links, rowKey, decision }) => (
+                      {visibleRows.map(({ student, status, selfScore, grade, proofs, links, rowKey, decision, note }) => (
                         <li key={student.mssv} className={`grid gap-2 px-3 py-2 sm:grid-cols-[minmax(8rem,1fr)_minmax(8rem,1fr)_auto] sm:items-start ${selfScore !== 0 || (grade ?? 0) !== 0 ? "bg-emerald-50" : "bg-slate-50"}`}>
                           <div>
                             <p className="text-sm font-bold text-slate-800">{student.full_name}</p>
@@ -283,6 +299,15 @@ export default function CriterionReview({ semester, canGrade, onSaving, onDirty,
                                 >Không duyệt</button>
                               </div>}
                           </div>
+                          {(note || (canGrade && status === "Đã nộp")) && <div className="min-w-0 sm:col-span-3">
+                            <CriterionNote label={`Ghi chú ${criterionCode(item.id)} · ${student.full_name}`} value={note} disabled={saving}
+                              onChange={!canGrade || status !== "Đã nộp" ? undefined : (text) => {
+                                setNotes((prev) => ({ ...prev, [student.mssv]: { ...prev[student.mssv], [item.id]: text } }));
+                                setEdits((prev) => ({ ...prev, [student.mssv]: prev[student.mssv] ?? {} }));
+                                onDirty(true);
+                                setSaveFeedback(undefined);
+                              }} />
+                          </div>}
                         </li>
                       ))}
                     </ul>

@@ -1,6 +1,6 @@
 import type { StaffNavItem } from "./StaffWorkspace";
 
-export type FacultySection = "review" | "members" | "legacy" | "events";
+export type FacultySection = "review" | "members" | "submission" | "events";
 
 export const facultyNavigation: { label: string; items: StaffNavItem<FacultySection>[] }[] = [
   { label: "Đoàn khoa", items: [
@@ -8,5 +8,5 @@ export const facultyNavigation: { label: string; items: StaffNavItem<FacultySect
     { id: "members", label: "Quản lý đoàn viên", icon: "users" },
     { id: "events", label: "Sự kiện & điểm danh", icon: "calendar", href: "/admin/su-kien" },
   ] },
-  { label: "Tài khoản", items: [{ id: "legacy", label: "Tài khoản BCH cũ", icon: "shield" }] },
+  { label: "Quản lý", items: [{ id: "submission", label: "Quản lý nộp DRL", icon: "shield" }] },
 ];

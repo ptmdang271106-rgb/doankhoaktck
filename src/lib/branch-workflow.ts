@@ -42,6 +42,28 @@ export function semesterCloseTime(semester: { end_date: string; closed_at?: stri
   return semester.closed_at ? Math.min(deadline, Date.parse(semester.closed_at)) : deadline;
 }
 
+export function isSemesterInDateRange(
+  semester: Pick<DrlSemester, "start_date" | "end_date">,
+  now = Date.now(),
+) {
+  const start = semesterBoundary(semester.start_date);
+  const end = semesterBoundary(semester.end_date, true);
+  return Number.isFinite(start) && Number.isFinite(end) && now >= start && now < end;
+}
+
+export function pickCurrentSemester<T extends Pick<DrlSemester, "id" | "start_date" | "end_date" | "is_active" | "closed_at">>(
+  semesters: readonly T[],
+  now = Date.now(),
+): T | undefined {
+  return (
+    semesters.find((semester) => semester.is_active && !semester.closed_at && isSemesterInDateRange(semester, now)) ??
+    semesters.find((semester) => isSemesterInDateRange(semester, now)) ??
+    semesters.find((semester) => semester.is_active && !semester.closed_at && now < semesterCloseTime(semester)) ??
+    semesters.find((semester) => semester.is_active) ??
+    semesters[0]
+  );
+}
+
 export type DrlSemester = {
   id: string;
   title: string;

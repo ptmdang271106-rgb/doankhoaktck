@@ -64,7 +64,14 @@ function mediaError(stage: string, response: Response, detail: unknown) {
   return new Error(`${stage} (HTTP ${response.status}). ${reason}${info}`);
 }
 
-export async function uploadMediaFile(file: File, group: MediaStorageGroup, folder = "", preferStream = false) {
+function duplicateFilename(name: string, suffix: number) {
+  const dot = name.lastIndexOf(".");
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  return `${base} (${suffix})${extension}`;
+}
+
+export async function uploadMediaFile(file: File, group: MediaStorageGroup, folder = "", preferStream = false, mssv?: string) {
   const storageGroup = resolveStorageGroup(file, group);
   const apiBase = (process.env.NEXT_PUBLIC_MEDIA_STORAGE_API_URL || "https://media.khanhduy.id.vn").replace(/\/$/, "");
   const apiKey = process.env.NEXT_PUBLIC_MEDIA_STORAGE_API_KEY;
@@ -92,15 +99,32 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
 
   const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : "";
   const uploadUrl = `${apiBase}/api/v1/${storageGroup}/upload${query}`;
-  const body = new FormData();
-  // Media assigns a unique filename in the destination folder.
-  body.append("file", file);
-  const response = await fetch(uploadUrl, {
-    method: "POST",
-    headers: { "X-API-Key": apiKey },
-    body,
-  });
-  const result = await response.json().catch(() => null);
+  const studentId = storageGroup === "minhchung" ? mssv?.trim() : undefined;
+  if (storageGroup === "minhchung" && !studentId) throw new Error("Thiếu MSSV khi tải minh chứng lên.");
+
+  let uploadFile = file;
+  let response!: Response;
+  let result: any;
+  for (let attempt = 0; attempt <= 10; attempt += 1) {
+    const body = new FormData();
+    // The minhchung API watermarks the image with the student ID. Append MSSV
+    // before file so multipart parsers receive it before processing the upload.
+    if (studentId) body.append("MSSV", studentId);
+    body.append("file", uploadFile);
+    response = await fetch(uploadUrl, {
+      method: "POST",
+      headers: { "X-API-Key": apiKey },
+      body,
+    });
+    result = await response.json().catch(() => null);
+    if (response.status !== 409 || attempt === 10) break;
+    // Media rejects duplicate names. Retry with "(1)", "(2)", ... before
+    // surfacing the conflict to the user.
+    uploadFile = new File([file], duplicateFilename(file.name, attempt + 1), {
+      type: file.type,
+      lastModified: file.lastModified,
+    });
+  }
   if (!response.ok) {
     const stage = folderCreationFailed ? "Tải vào thư mục minh chứng mặc định" : "Tải tệp";
     throw mediaError(stage, response, result?.error);
@@ -110,7 +134,7 @@ export async function uploadMediaFile(file: File, group: MediaStorageGroup, fold
   const responseUrl = typeof result?.url === "string" ? normalizeMediaUrl(result.url.trim(), apiBase) : "";
   const displayUrl = preferStream
     ? (streamUrl || thumbnailUrl || responseUrl)
-    : isImageFile(file) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);
+    : isImageFile(uploadFile) ? (thumbnailUrl || streamUrl || responseUrl) : (streamUrl || responseUrl);
   if (!displayUrl) throw new Error("Media chưa trả về đường dẫn tệp. Hãy kiểm tra trước khi tải lại.");
   return displayUrl;
 }

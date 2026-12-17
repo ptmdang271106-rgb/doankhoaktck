@@ -1,5 +1,7 @@
 "use server";
 
+import { loadFeedback } from "@/lib/drl-feedback-server";
+import { cleanNotes, facultyTotal, type Notes } from "@/lib/drl-feedback";
 import { isDeepStrictEqual } from "node:util";
 import { gradeVersion } from "./chi-doan/grade-sync";
 
@@ -8,7 +10,7 @@ import { branchRanks, isSpecialStaffGroup, manageableBranchRanks, semesterBounda
 import { DRL_ITEMS_BY_ID, DRL_SECTIONS_FULL, getDrlBranchScores, getDrlTotalScore } from "@/lib/drl-criteria";
 import { getDRLScoreSummary, readDrlScore } from "@/lib/drl-status";
 import { generateCtuetEmail } from "@/lib/student-email";
-import { canApproveFacultyDrl, canRevokeFacultyBoard, OFFICER_SENTINELS } from "@/lib/officer-roles";
+import { canApproveFacultyDrl, canRevokeFacultyBoard, isFacultyOfficerRole, OFFICER_SENTINELS } from "@/lib/officer-roles";
 
 const missingDatabase = {
   data: undefined,
@@ -189,6 +191,187 @@ export async function closeDrlSemester(id: string) {
   return { error: "Cổng vẫn đang mở. Vui lòng thử khóa lại." };
 }
 
+type SubmissionLock = {
+  studentLocked: boolean;
+  officerLocked: boolean;
+  studentLockedByFaculty: boolean;
+  officerLockedByFaculty: boolean;
+};
+const emptySubmissionLock: SubmissionLock = {
+  studentLocked: false, officerLocked: false,
+  studentLockedByFaculty: false, officerLockedByFaculty: false,
+};
+const missingLocksTable = (code?: string) => ["PGRST205", "42P01", "42501"].includes(code ?? "");
+const missingLockColumns = (code?: string) => ["42703", "PGRST204"].includes(code ?? "");
+
+async function readLegacySubmissionLocks(db: ReturnType<typeof staffDatabase>, semester: string) {
+  const result = await db.from("drl_submission_locks")
+    .select("branch_class,student_locked,officer_locked,updated_by")
+    .eq("semester_id", semester);
+  if (result.error) {
+    if (missingLocksTable(result.error.code)) return new Map<string, SubmissionLock>();
+    throw new Error(result.error.message);
+  }
+
+  // Before the lock-owner columns were installed, updated_by is the only
+  // available way to distinguish a branch lock from a BTV lock. A branch
+  // officer can never lock the officer gate, so that gate is always faculty
+  // owned in the legacy format.
+  const officers = await db.from("branch_officers").select("username,branch_class");
+  const branchUsers = new Map<string, Set<string>>();
+  for (const officer of officers.data ?? []) {
+    const branch = String(officer.branch_class ?? "").trim();
+    const username = String(officer.username ?? "").trim();
+    if (!branch || !username) continue;
+    const users = branchUsers.get(branch) ?? new Set<string>();
+    users.add(username);
+    branchUsers.set(branch, users);
+  }
+
+  const locks = new Map<string, SubmissionLock>();
+  for (const row of result.data ?? []) {
+    const branch = String(row.branch_class ?? "").trim();
+    const updatedBy = String(row.updated_by ?? "").trim();
+    const branchOwned = Boolean(updatedBy && branchUsers.get(branch)?.has(updatedBy));
+    locks.set(branch, {
+      studentLocked: Boolean(row.student_locked),
+      officerLocked: Boolean(row.officer_locked),
+      studentLockedByFaculty: Boolean(row.student_locked) && !branchOwned,
+      officerLockedByFaculty: Boolean(row.officer_locked),
+    });
+  }
+  return locks;
+}
+
+async function readSubmissionLocks(db: ReturnType<typeof staffDatabase>, semester: string) {
+  const locks = new Map<string, SubmissionLock>();
+  const { data, error } = await db.from("drl_submission_locks")
+    .select("branch_class,student_locked,officer_locked,student_locked_by_role,officer_locked_by_role").eq("semester_id", semester);
+  if (error) {
+    if (missingLocksTable(error.code)) return locks;
+    if (missingLockColumns(error.code)) return readLegacySubmissionLocks(db, semester);
+    throw new Error(error.message);
+  }
+  // Rows created before the owner columns existed keep the new columns empty.
+  // Resolve those rows from updated_by as well, otherwise a previous BTV lock
+  // would look like an ordinary open gate to the branch account.
+  const needsLegacyOwner = (data ?? []).some((row) =>
+    (Boolean(row.student_locked) && !row.student_locked_by_role) ||
+    (Boolean(row.officer_locked) && !row.officer_locked_by_role),
+  );
+  const legacy = needsLegacyOwner ? await readLegacySubmissionLocks(db, semester) : new Map<string, SubmissionLock>();
+  for (const row of data ?? []) {
+    const legacyRow = legacy.get(String(row.branch_class ?? "").trim());
+    locks.set(row.branch_class, {
+      studentLocked: Boolean(row.student_locked),
+      officerLocked: Boolean(row.officer_locked),
+      studentLockedByFaculty: row.student_locked_by_role
+        ? row.student_locked_by_role !== "branch_admin"
+        : Boolean(legacyRow?.studentLockedByFaculty),
+      officerLockedByFaculty: row.officer_locked_by_role
+        ? row.officer_locked_by_role !== "branch_admin"
+        : Boolean(legacyRow?.officerLockedByFaculty),
+    });
+  }
+  return locks;
+}
+
+async function isOfficerLocked(db: ReturnType<typeof staffDatabase>, semester: string, branch: string) {
+  const { data, error } = await db.from("drl_submission_locks").select("officer_locked")
+    .eq("semester_id", semester).eq("branch_class", branch).maybeSingle();
+  if (error) return false;
+  return Boolean(data?.officer_locked);
+}
+
+export async function getOwnSubmissionLock(semester: string) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  if (user?.role !== "branch_admin" || !user.studentClass) return { error: "Vui lòng đăng nhập lại bằng tài khoản chi đoàn." };
+  try {
+    const locks = await readSubmissionLocks(staffDatabase(), semester);
+    return { data: locks.get(user.studentClass) ?? emptySubmissionLock };
+  } catch {
+    return { data: emptySubmissionLock };
+  }
+}
+
+export async function setSubmissionLock(input: { semester: string; branch: string; studentLocked?: boolean; officerLocked?: boolean }) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  if (!user) return { error: "Vui lòng đăng nhập lại bằng tài khoản cán bộ." };
+  const role: string = user.role;
+  const branch = input.branch?.trim();
+  if (!input.semester || !branch) return { error: "Thiếu học kỳ hoặc chi đoàn." };
+  const isBranchOfficer = role === "branch_admin" && branch === user.studentClass;
+  const isFacultySide = isFacultyOfficerRole(role) || role === "faculty_board" || canApproveFacultyDrl(role) || role === "super_admin" || role === "admin";
+  if (!isBranchOfficer && !isFacultySide) return { error: "Không có quyền khóa/mở nộp phiếu." };
+  if (isBranchOfficer && input.officerLocked !== undefined) {
+    return { error: "Chỉ BTV Đoàn khoa hoặc quản trị viên mới khóa/mở được chức năng chấm của chi đoàn." };
+  }
+  const db = staffDatabase();
+  const locks = await readSubmissionLocks(db, input.semester).catch(() => new Map<string, SubmissionLock>());
+  const current = locks.get(branch) ?? emptySubmissionLock;
+  const facultyLock = isFacultySide;
+  const next = {
+    student_locked: input.studentLocked ?? current.studentLocked,
+    officer_locked: input.officerLocked ?? current.officerLocked,
+    student_locked_by_role: input.studentLocked === undefined
+      ? (current.studentLockedByFaculty ? "faculty" : current.studentLocked ? "branch_admin" : "")
+      : input.studentLocked ? (facultyLock ? role : "branch_admin") : "",
+    officer_locked_by_role: input.officerLocked === undefined
+      ? (current.officerLockedByFaculty ? "faculty" : current.officerLocked ? "branch_admin" : "")
+      : input.officerLocked ? (facultyLock ? role : "branch_admin") : "",
+  };
+  let { error } = await db.from("drl_submission_locks").upsert({
+    semester_id: input.semester, branch_class: branch, ...next,
+    updated_by: user.username, updated_at: new Date().toISOString(),
+  }, { onConflict: "semester_id,branch_class" });
+  // Keep the feature working for installations that still have the original
+  // lock table. The owner columns are additive; once the migration is run,
+  // the first upsert is used and the owner is persisted explicitly.
+  if (error && missingLockColumns(error.code)) {
+    ({ error } = await db.from("drl_submission_locks").upsert({
+      semester_id: input.semester, branch_class: branch,
+      student_locked: next.student_locked, officer_locked: next.officer_locked,
+      updated_by: user.username, updated_at: new Date().toISOString(),
+    }, { onConflict: "semester_id,branch_class" }));
+  }
+  if (error) {
+    return { error: missingLocksTable(error.code) ? "Cần cài đặt supabase/drl_submission_locks.sql trên Supabase." : error.message };
+  }
+  return {
+    data: {
+      studentLocked: next.student_locked,
+      officerLocked: next.officer_locked,
+      studentLockedByFaculty: Boolean(next.student_locked_by_role && next.student_locked_by_role !== "branch_admin"),
+      officerLockedByFaculty: Boolean(next.officer_locked_by_role && next.officer_locked_by_role !== "branch_admin"),
+    },
+  };
+}
+
+export async function listSubmissionGates(semester: string) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  const role: string | undefined = user?.role;
+  if (!user || !(isFacultyOfficerRole(role) || role === "faculty_board" || canApproveFacultyDrl(role) || role === "super_admin" || role === "admin")) {
+    return { error: "Bạn không có quyền quản lý cổng nộp ĐRL." };
+  }
+  if (!semester) return { data: [] as Array<{ branch: string; studentLocked: boolean; officerLocked: boolean }> };
+  const db = staffDatabase();
+  const [students, locks, reviews] = await Promise.all([
+    db.from("students").select("student_class").not("student_class", "is", null).order("student_class"),
+    readSubmissionLocks(db, semester),
+    db.from("drl_branch_reviews").select("branch_class,sent_at").not("sent_at", "is", null),
+  ]);
+  if (students.error) return { error: students.error.message };
+  const sentBranches = new Set((reviews.data ?? []).filter((row) => row.sent_at).map((row) => row.branch_class?.trim()).filter(Boolean));
+  const branches = [...new Set((students.data ?? []).map((row) => row.student_class?.trim()).filter((value): value is string => Boolean(value)))];
+  return { data: branches.map((branch) => {
+    const lock = locks.get(branch);
+    return { branch, studentLocked: lock?.studentLocked ?? sentBranches.has(branch), officerLocked: lock?.officerLocked ?? false };
+  }) };
+}
+
 export async function getBranchReviews(semester: string) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
@@ -196,20 +379,46 @@ export async function getBranchReviews(semester: string) {
   const db = staffDatabase();
   const reviews = db.from("drl_branch_reviews");
   if (user.role === "branch_admin") {
-    const { data, error } = await reviews.select("branch_class,sent_at,sent_by,approved_at,approved_mssvs")
-      .eq("semester_id", semester).eq("branch_class", user.studentClass);
-    return error ? { error: error.message } : { data: data.map((row) => ({ ...row, scores: null })) };
+    const { data, error } = await reviews.select("branch_class,sent_at,sent_by,approved_at,approved_mssvs,needs_reapproval_mssvs")
+      .eq("semester_id", semester).eq("branch_class", user.studentClass).not("sent_at", "is", null);
+    if (error) return { error: error.message };
+    const ownLocks = await readSubmissionLocks(db, semester).catch(() => new Map<string, SubmissionLock>());
+    const ownLock = ownLocks.get(user.studentClass) ?? emptySubmissionLock;
+    return { data: data.map((row) => ({ ...row, scores: null, student_locked: ownLock.studentLocked, officer_locked: ownLock.officerLocked })) };
   }
-  const { data, error } = await reviews.select("branch_class,sent_at,sent_by,approved_at,approved_mssvs,scores")
-    .eq("semester_id", semester).order("branch_class");
+  const { data, error } = await reviews.select("branch_class,sent_at,sent_by,approved_at,approved_mssvs,needs_reapproval_mssvs,scores")
+    .eq("semester_id", semester).not("sent_at", "is", null).order("branch_class");
   if (error) return { error: error.message };
   try {
+    const proposals = new Map<string, number>();
+    const facultyNotes = new Map<string, { text: string; version: number }>();
+    for (let start = 0; ; start += 500) {
+      const page = await db.from("drl_review_feedback").select("mssv,faculty_total,version,general:notes->>general")
+        .eq("semester_id", semester).eq("stage", "faculty")
+        .order("mssv").range(start, start + 499);
+      if (page.error && ["PGRST205", "42P01"].includes(page.error.code)) break;
+      if (page.error) throw new Error(page.error.message);
+      for (const row of page.data) {
+        if (row.faculty_total != null) proposals.set(row.mssv, row.faculty_total);
+        if (canApproveFacultyDrl(user.role)) facultyNotes.set(row.mssv, { text: row.general ?? "", version: row.version });
+      }
+      if (page.data.length < 500) break;
+    }
     const official = await publishedScores(db, semester, data.flatMap((row) =>
       row.approved_at ? (row.scores as BranchSubmittedScore[]).map((entry) => entry.mssv) : row.approved_mssvs ?? [],
     ));
+    const locks = await readSubmissionLocks(db, semester).catch(() => new Map<string, SubmissionLock>());
     return {
       data: data.map((row) => ({
         ...row,
+        student_locked: locks.get(row.branch_class)?.studentLocked ?? false,
+        officer_locked: locks.get(row.branch_class)?.officerLocked ?? false,
+        faculty_notes: Object.fromEntries((row.scores as BranchSubmittedScore[]).flatMap(({ mssv }) =>
+          facultyNotes.has(mssv) ? [[mssv, facultyNotes.get(mssv)!]] : [],
+        )),
+        proposed_scores: Object.fromEntries((row.scores as BranchSubmittedScore[]).flatMap(({ mssv }) =>
+          proposals.has(mssv) ? [[mssv, proposals.get(mssv)!]] : [],
+        )),
         published_scores: Object.fromEntries((row.scores as BranchSubmittedScore[]).flatMap(({ mssv }) =>
           official.has(mssv) ? [[mssv, official.get(mssv)!]] : [],
         )),
@@ -255,6 +464,10 @@ export async function getFacultySubmission(semester: string, branch: string, mss
   const score = (review?.scores as BranchSubmittedScore[] | undefined)?.find((entry) => entry.mssv === mssv);
   if (!review || !score) return { error: "Đoàn viên không có trong bảng điểm đã gửi của chi đoàn này." };
   const approved = Boolean(review.approved_at || review.approved_mssvs?.includes(mssv));
+  const feedback = await loadFeedback(semester, [mssv]);
+  const feedbackFor = (date: string | null) => ({
+    branchFeedback: feedback(mssv, date, "branch"), facultyFeedback: feedback(mssv, date, "faculty"),
+  });
   const loadSubmission = () => db.from("drl_submissions").select("scores_detail,proofs_detail,status,self_score,branch_score,final_score,submitted_at,submission_revision")
     .eq("semester_id", semester).eq("mssv", mssv).maybeSingle();
   if (score.submitted === false) {
@@ -267,7 +480,7 @@ export async function getFacultySubmission(semester: string, branch: string, mss
       scores_detail: score.selfDetails ?? {}, proofs_detail: {} as Record<string, string>,
       submission_revision: score.facultyRevision ?? 0,
     };
-    return { data: { score, approved, submission: unsubmitted, proofs: [] } };
+    return { data: { score, approved, ...feedbackFor(null), submission: unsubmitted, proofs: [] } };
   }
 
   const [submission, proofs] = await Promise.all([
@@ -278,12 +491,12 @@ export async function getFacultySubmission(semester: string, branch: string, mss
   ]);
   if (submission.error || proofs.error) return { error: "Không tải được chi tiết phiếu hoặc minh chứng. Vui lòng thử lại." };
 
-  return { data: { score, approved, submission: submission.data, proofs: proofs.data ?? [] } };
+  return { data: { score, approved, ...feedbackFor(submission.data?.submitted_at ?? null), submission: submission.data, proofs: proofs.data ?? [] } };
 }
 
 type FacultyEdit =
-  | { mode: "criteria"; revision: number; self: Record<string, number>; graded: Record<string, number> }
-  | { mode: "totals"; expected: BranchSubmittedScore; selfTotal: number; branchTotal: number };
+  | { mode: "criteria"; revision: number; self: Record<string, number>; graded: Record<string, number>; notes: Notes; version: number; overrides: Record<string, number>; rejected: string[]; autoApprove?: boolean }
+  | { mode: "totals"; expected: BranchSubmittedScore; selfTotal: number; branchTotal: number; general: string; version: number; autoApprove?: boolean };
 
 export async function saveFacultyScores(semester: string, branch: string, mssv: string, edit: FacultyEdit) {
   const user = await currentStaff();
@@ -294,7 +507,7 @@ export async function saveFacultyScores(semester: string, branch: string, mssv: 
   }
   const self: Record<string, number> = edit.mode === "criteria" ? edit.self : {};
   const graded: Record<string, number> = edit.mode === "criteria" ? edit.graded : {};
-  for (const changes of [self, graded]) {
+  for (const changes of [self, graded, edit.mode === "criteria" ? edit.overrides : {}]) {
     if (!changes || typeof changes !== "object" || Array.isArray(changes)) return { error: "Thiếu dữ liệu điểm." };
     for (const [id, value] of Object.entries(changes)) {
       const item = DRL_ITEMS_BY_ID.get(id);
@@ -323,6 +536,46 @@ export async function saveFacultyScores(semester: string, branch: string, mssv: 
   const selfTotal = edit.mode === "totals" ? edit.selfTotal : Object.keys(self).length ? getDrlTotalScore(student) : score.selfScore;
   const branchTotal = edit.mode === "totals" ? edit.branchTotal : Object.keys(graded).length ? getDrlTotalScore(officer) : score.score;
   if (![selfTotal, branchTotal].every(Number.isFinite)) return { error: "Tổng điểm không hợp lệ." };
+  const previous = current.data.facultyFeedback;
+  const feedback = edit.mode === "criteria" ? edit : {
+    ...previous, version: edit.version, notes: { ...previous.notes, general: edit.general },
+  };
+  const notes = cleanNotes(feedback.notes, true);
+  if (!notes || !Array.isArray(feedback.rejected) ||
+      feedback.rejected.some((id) => !DRL_ITEMS_BY_ID.has(id) || feedback.overrides[id] !== 0)) {
+    return { error: "Ghi chú hoặc quyết định duyệt không hợp lệ." };
+  }
+  if (feedback.version !== previous.version) return { error: "Ghi chú hoặc điểm BTV đã thay đổi. Hãy mở lại phiếu." };
+  const editScores = edit.mode === "totals"
+    ? selfTotal !== score.selfScore || branchTotal !== score.score
+    : !!Object.keys(self).length || !!Object.keys(graded).length;
+  if (!editScores && !previous.version && !Object.keys(notes).length && !Object.keys(feedback.overrides).length) {
+    return { error: null };
+  }
+  const approveAfterSave = async (savedNote?: { text: string; version: number }) => {
+    if (!edit.autoApprove) return { error: undefined, savedNote };
+    const approval = await changeBranchReview({
+      semester, branch, mssv, action: "approve_student",
+    });
+    return approval.error
+      ? { error: `Đã lưu điểm và ghi chú nhưng chưa duyệt: ${approval.error}`, savedNote }
+      : { error: undefined, savedNote };
+  };
+  if (previous.version || Object.keys(notes).length || Object.keys(feedback.overrides).length) {
+    const { data: version, error } = await staffDatabase().rpc("drl_save_review_feedback", {
+      p_semester: semester, p_class: branch, p_mssv: mssv, p_actor: user.username,
+      p_stage: "faculty", p_version: feedback.version, p_notes: notes,
+      p_grade: {
+        expected: score, revision: row.submission_revision,
+        editScores,
+        self: student, selfTotal, details: branchDetails, total: branchTotal,
+        overrides: feedback.overrides, rejected: feedback.rejected,
+        facultyTotal: Object.keys(feedback.overrides).length ? facultyTotal(officer, branchTotal, feedback.overrides) : null,
+      },
+    });
+    if (error) return { error: error.code === "PGRST202" ? "Cần cài đặt supabase/drl_review_feedback.sql." : error.message };
+    return approveAfterSave({ text: notes.general ?? "", version: Number(version) });
+  }
   const { error } = await staffDatabase().rpc("drl_edit_faculty_scores", {
     p_semester: semester, p_class: branch, p_mssv: mssv, p_actor: user.username,
     p_revision: row.submission_revision, p_expected: score, p_self: student, p_self_total: selfTotal,
@@ -330,7 +583,7 @@ export async function saveFacultyScores(semester: string, branch: string, mssv: 
   });
   if (error) return { error: error.code === "PGRST202" ? "Cần cài đặt drl_faculty_scores.sql trên Supabase."
     : error.code === "P0001" ? error.message : "Không lưu được điểm. Vui lòng mở lại phiếu để kiểm tra." };
-  return { error: null };
+  return approveAfterSave();
 }
 
 export async function getBranchScoresForExport(semester: string) {
@@ -377,6 +630,14 @@ export async function getBranchScoresForExport(semester: string) {
   return { data: { branch: user.studentClass, approved: false, rows } };
 }
 
+export async function getBranchNotes(semester: string, mssv: string, submittedAt: string | null) {
+  const user = await currentStaff();
+  if (user?.role !== "branch_admin" || !user.studentClass) throw new Error("Không có quyền đọc ghi chú.");
+  const { data } = await staffDatabase().from("students").select("student_class").eq("mssv", mssv).maybeSingle();
+  if (data?.student_class?.trim() !== user.studentClass) throw new Error("Đoàn viên không thuộc chi đoàn.");
+  return (await loadFeedback(semester, [mssv], "branch"))(mssv, submittedAt, "branch");
+}
+
 export async function getBranchCriterionReview(semester: string) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
@@ -394,7 +655,8 @@ export async function getBranchCriterionReview(semester: string) {
     groups.push(students.slice(index, index + 60).map((student) => student.mssv));
   }
   const results = await Promise.all(groups.map(async (members) => {
-    const [submissions, firstPage] = await Promise.all([
+    const [feedback, submissions, firstPage] = await Promise.all([
+      loadFeedback(semester, members, "branch"),
       db.from("drl_submissions")
         .select("mssv,semester_id,status,submitted_at,self_score,final_score,branch_score,scores_detail,branch_scores_detail,proofs_detail,submission_revision")
         .eq("semester_id", semester).in("mssv", members),
@@ -409,7 +671,9 @@ export async function getBranchCriterionReview(semester: string) {
       if (page.error) return { error: page.error.message };
       proofs.push(...page.data);
     }
-    return { submissions: submissions.data, proofs };
+    return { submissions: submissions.data.map((row) => ({
+      ...row, feedback: feedback(row.mssv, row.submitted_at, "branch"),
+    })), proofs };
   }));
   const failure = results.find((result) => result.error);
   if (failure) return { error: failure.error };
@@ -423,18 +687,18 @@ export async function getBranchCriterionReview(semester: string) {
 }
 
 export async function changeBranchReview(input: {
-  semester: string; action: "grade" | "send" | "approve" | "approve_student" | "unapprove" | "unapprove_student"; branch?: string;
+  semester: string; action: "grade" | "send" | "resend" | "approve" | "approve_student" | "unapprove" | "unapprove_student"; branch?: string;
   mssv?: string; scores?: Record<string, number>; submissionRevision?: number; rejected?: string[];
-  expected?: ReturnType<typeof gradeVersion>;
+  expected?: ReturnType<typeof gradeVersion>; notes?: Notes; noteVersion?: number; notesOnly?: boolean;
 }) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
   const user = await currentStaff();
   const undo = input.action === "unapprove" || input.action === "unapprove_student";
   const facultyApproval = undo || input.action === "approve" || input.action === "approve_student";
-  if (!user || (!facultyApproval && input.action !== "grade" && input.action !== "send") ||
+  if (!user || (!facultyApproval && input.action !== "grade" && input.action !== "send" && input.action !== "resend") ||
       (facultyApproval && (!canApproveFacultyDrl(user.role) || !input.branch)) ||
       ((input.action === "approve_student" || input.action === "unapprove_student") && !input.mssv) ||
-      (input.action === "send" && (user.role !== "branch_admin" || user.branchRank !== "secretary")) ||
+      ((input.action === "send" || input.action === "resend") && (user.role !== "branch_admin" || user.branchRank !== "secretary" || !user.studentClass)) ||
       (input.action === "grade" && (user.role !== "branch_admin" || !input.mssv || !input.scores))) {
     return { error: "Bạn không có quyền thực hiện thao tác này." };
   }
@@ -443,6 +707,19 @@ export async function changeBranchReview(input: {
   ) : {};
   let score = 0;
   const db = staffDatabase();
+  if ((input.action === "grade" || input.action === "send" || input.action === "resend")
+    && user.role === "branch_admin" && user.studentClass
+    && await isOfficerLocked(db, input.semester, user.studentClass)) {
+    return { error: "BTV Đoàn khoa đã khóa chức năng chấm và gửi bảng điểm của chi đoàn." };
+  }
+  if (input.action === "resend") {
+    const { error } = await db.rpc("drl_resend_branch_review", {
+      p_semester: input.semester, p_class: user.studentClass, p_actor: user.username,
+    });
+    return { error: error?.code === "PGRST202"
+      ? "Cần cài đặt supabase/drl_resend_review.sql trên Supabase."
+      : error?.message };
+  }
   if (input.action === "grade") {
     if (input.submissionRevision === undefined || !Number.isSafeInteger(input.submissionRevision)) {
       return { error: "Không xác định được phiên bản phiếu. Hãy mở lại phiếu trước khi lưu." };
@@ -466,11 +743,60 @@ export async function changeBranchReview(input: {
       }
     }
     Object.assign(details, getDrlBranchScores(input.scores, submission.scores_detail));
-    const rejected = new Set((input.rejected ?? []).filter((itemId): itemId is string => typeof itemId === "string"));
+    const rejected = new Set((input.rejected ?? []).filter((itemId) => DRL_ITEMS_BY_ID.has(itemId)));
     for (const itemId of rejected) details[itemId] = 0;
     score = getDrlTotalScore(details as Record<string, number>);
     if (rejected.size) details.__rejected = [...rejected];
     details._submission_revision = input.submissionRevision;
+    const sentReview = await db.from("drl_branch_reviews").select("sent_at")
+      .eq("semester_id", input.semester).eq("branch_class", user.studentClass).maybeSingle();
+    // The caller is already restricted to the branch officer and the gate is
+    // checked again here before any service-role update.
+    if (sentReview.data?.sent_at && await isOfficerLocked(db, input.semester, user.studentClass!)) {
+      return { error: "BTV Đoàn khoa đã khóa cổng chấm và gửi lại bảng điểm." };
+    }
+    if (sentReview.data?.sent_at && !input.notesOnly) {
+      const notes = cleanNotes(input.notes ?? {});
+      if (!notes) return { error: "Ghi chú không hợp lệ hoặc quá 500 ký tự." };
+      let noteVersion: number | undefined;
+      if (Object.keys(notes).length || input.noteVersion) {
+        const saved = await db.rpc("drl_save_review_feedback", {
+          p_semester: input.semester, p_class: user.studentClass, p_actor: user.username,
+          p_mssv: input.mssv, p_stage: "branch", p_notes: notes, p_version: input.noteVersion ?? 0,
+          p_grade: { notesOnly: true, total: score, details, expected: input.expected },
+        });
+        if (saved.error) return { error: saved.error.code === "PGRST202" ? "Cần cài đặt supabase/drl_review_feedback.sql." : saved.error.message };
+        noteVersion = Number(saved.data);
+      }
+      const savedDetails = { ...details };
+      delete savedDetails._submission_revision;
+      const updated = await db.from("drl_submissions").update({
+        branch_score: score, branch_scores_detail: savedDetails, final_score: null,
+      }).eq("semester_id", input.semester).eq("mssv", input.mssv!)
+        .eq("submission_revision", input.submissionRevision).select("mssv").maybeSingle();
+      if (updated.error || !updated.data) return { error: updated.error?.message || "Phiếu vừa thay đổi. Hãy tải lại trước khi lưu." };
+      return { noteVersion, error: undefined };
+    }
+    if (input.notesOnly) {
+      const notes = cleanNotes(input.notes ?? {});
+      if (!notes) return { error: "Ghi chú không hợp lệ hoặc quá 500 ký tự." };
+      const { data: noteVersion, error } = await db.rpc("drl_save_review_feedback", {
+        p_semester: input.semester, p_class: user.studentClass, p_actor: user.username,
+        p_mssv: input.mssv, p_stage: "branch", p_notes: notes, p_version: input.noteVersion ?? 0,
+        p_grade: { notesOnly: true, total: score, details, expected: input.expected },
+      });
+      return { noteVersion: Number(noteVersion), error: error?.code === "PGRST202" ? "Cần cài đặt supabase/drl_review_feedback.sql." : error?.message };
+    }
+    if (input.noteVersion || (input.notes && Object.keys(input.notes).length)) {
+      const notes = cleanNotes(input.notes ?? {});
+      if (!notes) return { error: "Ghi chú không hợp lệ hoặc quá 500 ký tự." };
+      const { data: noteVersion, error } = await db.rpc("drl_save_review_feedback", {
+        p_semester: input.semester, p_class: user.studentClass, p_actor: user.username,
+        p_mssv: input.mssv, p_stage: "branch", p_notes: notes, p_version: input.noteVersion ?? 0,
+        p_grade: { total: score, details, expected: input.expected },
+      });
+      return { noteVersion: Number(noteVersion), error: error?.code === "PGRST202" ? "Cần cài đặt supabase/drl_review_feedback.sql." : error?.message };
+    }
     const checked = await db.rpc("drl_save_checked_grade", {
       p_semester: input.semester, p_class: user.studentClass, p_actor: user.username,
       p_mssv: input.mssv, p_score: score, p_details: details, p_expected: input.expected,
@@ -492,16 +818,18 @@ export async function changeBranchReview(input: {
     }
   }
   if (facultyApproval) {
-    const { error } = await db.rpc("drl_faculty_approval", {
+    const args = {
       p_semester: input.semester, p_class: input.branch, p_actor: user.username,
       p_action: input.action, p_mssv: input.mssv ?? null,
-    });
+    };
+    const approval = await db.rpc("drl_approve_with_feedback", args);
+    const { error } = approval.error?.code === "PGRST202" ? await db.rpc("drl_faculty_approval", args) : approval;
     if (error) return { error: error.code === "PGRST202"
       ? "Supabase chưa có hàm drl_faculty_approval. Hãy chạy lại supabase/drl_faculty_scores.sql."
       : error.message || "Không cập nhật được trạng thái duyệt." };
     // Verify the committed roster and published grades before enabling the opposite action.
     const { data: review, error: readError } = await db.from("drl_branch_reviews")
-      .select("branch_class,sent_at,sent_by,approved_at,approved_mssvs,scores")
+      .select("branch_class,sent_at,sent_by,approved_at,approved_mssvs,needs_reapproval_mssvs,scores")
       .eq("semester_id", input.semester).eq("branch_class", input.branch!).maybeSingle();
     if (readError || !review) return { error: "Đã gửi yêu cầu nhưng chưa đọc được bảng điểm. Hãy tải lại để kiểm tra." };
     const scores = review.scores as BranchSubmittedScore[];
@@ -518,9 +846,9 @@ export async function changeBranchReview(input: {
       const verified = targets.length > 0 && targets.every((s) => undo
         ? !approved.has(s.mssv) && byStudent.get(s.mssv)?.final_score === null &&
           byStudent.get(s.mssv)?.status === (s.submitted === false ? "Chưa nộp" : "Đã nộp")
-        : approved.has(s.mssv) && published.get(s.mssv) === Number(s.score));
+        : approved.has(s.mssv) && published.get(s.mssv) === Number(approval.data?.[s.mssv] ?? s.score));
       return {
-        review: { ...review, published_scores: Object.fromEntries(published) },
+        review: { ...review, published_scores: Object.fromEntries(published), proposed_scores: approval.data ?? {} },
         error: verified ? undefined : "Trạng thái duyệt và điểm công bố chưa khớp yêu cầu. Hãy kiểm tra lại bảng điểm.",
       };
     } catch {
@@ -565,6 +893,17 @@ async function findApprovalScoreMismatch(db: ReturnType<typeof staffDatabase>, s
       (finalScore !== null && sent !== finalScore) ||
       (row.status === "Đã nộp" && row.final_score !== null && branchScore === null);
   })?.mssv;
+}
+
+export async function deleteStudentProof(id: string) {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) return missingDatabase;
+  const user = await currentStaff();
+  const role: string = user?.role ?? "";
+  if (!user || !(canApproveFacultyDrl(role) || role === "super_admin" || role === "admin")) {
+    return { error: "Không có quyền xóa minh chứng." };
+  }
+  const { error } = await staffDatabase().from("proofs").delete().eq("id", id);
+  return error ? { error: error.message } : { error: undefined };
 }
 
 export async function updateBranchProof(input: { id: string; semester: string; mssv: string; approved: boolean | null }) {

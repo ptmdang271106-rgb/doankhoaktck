@@ -1,5 +1,7 @@
 -- Install after drl_branch_workflow.sql. No existing grades are modified.
 begin;
+alter table public.drl_branch_reviews
+  add column if not exists needs_reapproval_mssvs text[] not null default '{}';
 create table if not exists public.drl_faculty_score_history (
   id bigint generated always as identity primary key,
   semester_id text not null, branch_class text not null, mssv text not null,
@@ -105,7 +107,8 @@ begin
       raise exception 'Điểm công bố đã thay đổi. Vui lòng kiểm tra lại trước khi hủy duyệt.';
     end if;
     update public.drl_branch_reviews set approved_at = null,
-      approved_mssvs = array(select member from unnest(review.approved_mssvs) member where not (member = any(targets)))
+      approved_mssvs = array(select member from unnest(review.approved_mssvs) member where not (member = any(targets))),
+      needs_reapproval_mssvs = array(select member from unnest(coalesce(review.needs_reapproval_mssvs, '{}')) member where member = any(targets))
       where semester_id = p_semester and branch_class = p_class;
   else
     if exists (select 1 from jsonb_array_elements(review.scores) s

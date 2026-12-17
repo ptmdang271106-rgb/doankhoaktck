@@ -6,6 +6,8 @@ import { drlFormProofSource } from "@/lib/drl-proof-scores";
 import { criterionCode, DRL_SECTIONS_FULL, getDrlTotalScore } from "@/lib/drl-criteria";
 import { getDRLScoreSummary } from "@/lib/drl-status";
 import { getFacultySubmission, saveFacultyScores } from "./branch-actions";
+import CriterionNote from "@/components/CriterionNote";
+import { facultyTotal, type Notes } from "@/lib/drl-feedback";
 import CriterionScoreInput from "./chi-doan/CriterionScoreInput";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getFacultySubmission>>["data"]>;
@@ -31,13 +33,16 @@ function EvidenceLinks({ evidence, attached }: { evidence: Evidence[]; attached?
 }
 
 export default function FacultySubmissionDialog({ semester, branch, mssv, onClose, onSaved }: {
-  semester: string; branch: string; mssv: string; onClose: () => void; onSaved: () => void;
+  semester: string; branch: string; mssv: string; onClose: () => void; onSaved: (note?: { text: string; version: number }) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const [result, setResult] = useState<Awaited<ReturnType<typeof getFacultySubmission>>>();
   const [self, setSelf] = useState<Record<string, number>>({});
   const [graded, setGraded] = useState<Record<string, number>>({});
+  const [notes, setNotes] = useState<Notes>({});
+  const [overrides, setOverrides] = useState<Record<string, number>>({});
+  const [rejected, setRejected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -45,7 +50,13 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
     let active = true;
     getFacultySubmission(semester, branch, mssv).then((value) => {
-      if (active) setResult(value);
+      if (!active) return;
+      setResult(value);
+      if (value.data) {
+        setNotes(value.data.facultyFeedback.notes);
+        setOverrides(value.data.facultyFeedback.overrides);
+        setRejected(value.data.facultyFeedback.rejected);
+      }
     }).catch(() => {
       if (active) setResult({ error: "Không tải được phiếu. Vui lòng mở lại để thử lại." });
     });
@@ -55,12 +66,25 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
   const detail = result?.data;
   const editable = detail && !detail.approved && detail.submission &&
     (detail.score.submitted === false || detail.submission.status === "Đã nộp") && detail.submission.final_score == null;
-  const dirty = Boolean(Object.keys(self).length || Object.keys(graded).length);
+  const dirty = Boolean(detail && (Object.keys(self).length || Object.keys(graded).length ||
+    notes !== detail.facultyFeedback.notes || overrides !== detail.facultyFeedback.overrides || rejected !== detail.facultyFeedback.rejected));
   const selfTotal = Object.keys(self).length ? getDrlTotalScore({ ...detail?.submission?.scores_detail, ...self }) : detail?.score.selfScore;
   const branchTotal = Object.keys(graded).length ? getDrlTotalScore({ ...detail?.score.details, ...graded }) : detail?.score.score;
 
+  const proposed = facultyTotal({ ...detail?.score.details, ...graded }, branchTotal ?? 0, overrides);
+
+  function changeFaculty(id: string, value?: number, reject = false) {
+    setOverrides((prev) => {
+      const next = { ...prev };
+      if (value === undefined) delete next[id];
+      else next[id] = value;
+      return next;
+    });
+    setRejected((prev) => reject ? [...prev.filter((key) => key !== id), id] : prev.filter((key) => key !== id));
+  }
+
   function close() {
-    if (!saving && (!dirty || window.confirm("Bỏ các điểm vừa sửa và đóng phiếu?"))) onClose();
+    if (!saving && (!dirty || window.confirm("Bỏ điểm và ghi chú chưa lưu rồi đóng phiếu?"))) onClose();
   }
 
   async function save() {
@@ -70,9 +94,10 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
     try {
       const response = await saveFacultyScores(semester, branch, mssv, {
         mode: "criteria", revision: detail.submission!.submission_revision, self, graded,
+        notes, overrides, rejected, version: detail.facultyFeedback.version, autoApprove: true,
       });
       if (response.error) setError(response.error);
-      else onSaved();
+      else onSaved("savedNote" in response ? response.savedNote : undefined);
     } catch {
       setError("Chưa xác nhận được kết quả lưu. Hãy kiểm tra kết nối và mở lại phiếu.");
     } finally {
@@ -126,6 +151,23 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
               <span>Điểm BTV duyệt <strong>{finalScore === null ? "—" : `${finalScore} đ`}</strong></span>
               <span className="font-bold">{detail.approved ? "BTV đã duyệt" : "Chờ BTV duyệt"}</span>
             </div>
+            {editable ? (
+              <label className="block text-xs font-bold text-[#004A52]">
+                Ghi chú chung của BTV
+                <textarea rows={2} maxLength={500} disabled={saving} value={notes.general ?? ""}
+                  onChange={(event) => {
+                    const text = event.target.value;
+                    setNotes((prev) => ({ ...prev, general: text }));
+                  }}
+                  placeholder="Ghi chú cho toàn bộ phiếu, sinh viên sẽ thấy sau khi BTV duyệt"
+                  className="mt-2 block w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal text-slate-800 focus:border-teal-600" />
+              </label>
+            ) : notes.general && (
+              <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-800">
+                <strong>Ghi chú chung của BTV</strong>
+                <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{notes.general}</p>
+              </div>
+            )}
             {detail.submission &&
               (selfSum !== detail.score.selfScore || branchSum !== detail.score.score) && (
               <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
@@ -139,23 +181,28 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
               <p className="text-xs text-slate-500">Bảng gửi có điểm chi đoàn. Dữ liệu tự chấm theo tiêu chí không còn trong hồ sơ.</p>
             )}
 
+            {editable && <p className="text-xs text-slate-600">BTV mặc định lấy điểm lớp. Sửa cột BTV để chấm riêng. Nhấn “Lưu” sẽ lưu và duyệt phiếu này.</p>}
             {DRL_SECTIONS_FULL.map((section) => (
               <section key={section.id} className="overflow-hidden rounded-xl border border-slate-200">
                 <h3 className="bg-slate-100 p-3 text-xs font-bold text-[#004A52]">{section.title} · Tối đa {section.maxPoints} đ</h3>
                 <div className="p-2 md:overflow-x-auto md:p-0">
-                  <table className="staff-responsive-table w-full text-left text-xs md:min-w-[590px]">
+                  <table className="staff-responsive-table w-full text-left text-xs md:min-w-[800px]">
                     <thead className="bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="w-5/12 p-2">Tiêu chí</th>
+                        <th className="w-4/12 p-2">Tiêu chí</th>
                         <th className="w-20 p-2 text-center">Tự chấm</th>
                         <th className="w-24 p-2 text-center">Chi đoàn chấm</th>
-                        <th className="p-2">Minh chứng</th>
+                        <th className="w-28 p-2 text-center">BTV chấm</th>
+                        <th className="p-2">Minh chứng và ghi chú</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {section.items.map((item) => {
                         const selfScore = self[item.id] ?? detail.submission?.scores_detail?.[item.id] ?? 0;
                         const branchScore = graded[item.id] ?? detail.score.details?.[item.id] ?? 0;
+                        const facultyScore = overrides[item.id] ?? branchScore;
+                        const denied = rejected.includes(item.id);
+                        const classDenied = branchScore === 0 && (selfScore > 0 || (Array.isArray(detail.score.details?.__rejected) && detail.score.details.__rejected.includes(item.id)));
                         function cell(isSelf: boolean) {
                           const value = isSelf ? selfScore : branchScore;
                           if (!editable || item.fixedScore !== undefined) return value;
@@ -178,12 +225,32 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
                               {item.subtext && <div className="mt-1 text-[11px] text-slate-500">{item.subtext}</div>}
                             </td>
                             <td className="p-2 text-center tabular-nums" data-label="Tự chấm">{cell(true)}</td>
-                            <td className="p-2 text-center font-bold tabular-nums" data-label="Chi đoàn chấm">{cell(false)}</td>
-                            <td className="p-2" data-label="Minh chứng" data-full-row="true">
+                            <td className={`p-2 text-center font-bold tabular-nums ${classDenied ? "bg-red-100" : ""}`} data-label="Chi đoàn chấm">{cell(false)}</td>
+                            <td className={`p-2 text-center font-bold ${denied || (facultyScore === 0 && branchScore > 0) ? "bg-red-100" : ""}`} data-label="BTV chấm">
+                              {editable && item.fixedScore === undefined ? <div className="space-y-1">
+                                <CriterionScoreInput item={item} value={facultyScore || ""} disabled={saving || denied}
+                                  placeholder="0" label={`BTV chấm · ${criterionCode(item.id)}`}
+                                  className="w-16 max-w-full rounded-lg border border-slate-300 bg-white p-2 text-center max-sm:min-h-11"
+                                  onScore={(next) => changeFaculty(item.id, next === branchScore ? undefined : next)} />
+                                <button type="button" disabled={saving} className="block w-full py-1 text-xs font-semibold text-red-700"
+                                  onClick={() => denied ? changeFaculty(item.id) : changeFaculty(item.id, 0, true)}>
+                                  {denied ? "Duyệt lại" : "Không duyệt"}
+                                </button>
+                                {!denied && item.id in overrides && <button type="button" disabled={saving} className="text-teal-800 underline"
+                                  onClick={() => changeFaculty(item.id)}>Lấy điểm lớp</button>}
+                              </div> : denied ? "0 · Không duyệt" : facultyScore}
+                            </td>
+                            <td className="p-2" data-label="Minh chứng và ghi chú" data-full-row="true">
                               <EvidenceLinks
                                 evidence={proofsByCode.get(criterionCode(item.id)) ?? []}
                                 attached={detail.submission?.proofs_detail?.[item.id]}
                               />
+                              {detail.branchFeedback.notes[item.id] && <p className="mt-2 whitespace-pre-wrap rounded-lg bg-orange-50 px-2 py-1.5 text-xs text-slate-700 [overflow-wrap:anywhere]">
+                                <strong>Ghi chú lớp chấm · </strong>{detail.branchFeedback.notes[item.id]}
+                              </p>}
+                              <div className="mt-2 text-[11px] font-bold text-teal-800">Ghi chú BTV · {criterionCode(item.id)}</div>
+                              <CriterionNote label={`Ghi chú BTV · ${criterionCode(item.id)}`} value={notes[item.id] ?? ""} disabled={saving}
+                                onChange={editable ? (text) => setNotes((prev) => ({ ...prev, [item.id]: text })) : undefined} />
                             </td>
                           </tr>
                         );
@@ -205,9 +272,9 @@ export default function FacultySubmissionDialog({ semester, branch, mssv, onClos
       {editable && (
         <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white p-3 text-xs">
           {error && <p role="alert" className="w-full text-red-700">{error}</p>}
-          <div>Tự chấm <strong>{selfTotal} đ</strong> · Chi đoàn <strong>{branchTotal} đ</strong></div>
+          <div>Tự chấm <strong>{selfTotal} đ</strong> · Chi đoàn <strong>{branchTotal} đ</strong> · BTV <strong>{proposed} đ</strong></div>
           <button type="button" disabled={!dirty || saving} onClick={save} className="min-h-11 rounded-lg bg-[#007A87] px-4 font-bold text-white disabled:opacity-50">
-            {saving ? "Đang lưu…" : "Lưu điểm"}
+            {saving ? "Đang lưu…" : "Lưu điểm và ghi chú"}
           </button>
         </footer>
       )}

@@ -1,8 +1,10 @@
 "use client";
 
+import { studentResult } from "./result-actions";
+import ResultDetails, { type ResultFields } from "./ResultDetails";
 import SiteNotice from "@/components/SiteNotice";
 import { criterionProofPoints, criterionScore, drlFormProofSource, getProofCriterionId, groupProofsByCriterion, isCriterionProof, isDrlFormAttachment, readExtraPoints, scoredProofSource } from "@/lib/drl-proof-scores";
-import { semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
+import { pickCurrentSemester, semesterBoundary, semesterCloseTime } from "@/lib/branch-workflow";
 import { siteImages } from "@/lib/site-images";
 import React, { useCallback, useState, useEffect, useRef } from "react";
 import Link from "next/link";
@@ -19,12 +21,12 @@ import { useDrlDraftSync } from "./useDrlDraftSync";
 import { notifyDrlSubmission } from "./draft-actions";
 import { sameDrlSubmission } from "@/lib/drl-draft";
 
-async function uploadProofFiles(files: File[], folder: string, onError?: (message: string) => void) {
+async function uploadProofFiles(files: File[], folder: string, mssv: string, onError?: (message: string) => void) {
   const urls: string[] = [];
   const errors: string[] = [];
   for (const file of files) {
     try {
-      urls.push(await uploadProofToGoogleDrive(file, folder));
+      urls.push(await uploadProofToGoogleDrive(file, folder, mssv));
     } catch (error) {
       errors.push(`${file.name}: ${error instanceof Error ? error.message : "Tải thất bại"}`);
     }
@@ -57,7 +59,7 @@ const itemIdsByCode = new Map(DRL_SECTIONS.flatMap(section =>
   section.items.map(item => [criterionCode(item.id), item.id] as const)
 ));
 
-type StudentSubmission = {
+type StudentSubmission = ResultFields & {
   status: string | null;
   self_score: number | string | null;
   branch_score: number | string | null;
@@ -67,7 +69,7 @@ type StudentSubmission = {
   proofs_detail: Record<string, string> | null;
 };
 
-const studentSubmissionColumns = "status,self_score,branch_score,final_score,submitted_at,scores_detail,proofs_detail";
+const studentSubmissionColumns = "status,self_score,branch_score,final_score,submitted_at,scores_detail,branch_scores_detail,proofs_detail";
 const readStudentSubmission = (mssv: string, semesterId: string) => supabase
   .from("drl_submissions")
   .select(studentSubmissionColumns)
@@ -108,12 +110,32 @@ export default function CongDRLPage() {
 
   const [semesters, setSemesters] = useState<any[]>([]);
   const [selectedSemester, setSelectedSemester] = useState("");
-  const [portalStatus, setPortalStatus] = useState<{ semester: string; open: boolean; branchLocked: boolean; error?: string }>();
+  const [portalStatus, setPortalStatus] = useState<{ semester: string; open: boolean; branchLocked: boolean; manualLocked?: boolean; error?: string }>();
   const selectedPortal = portalStatus?.semester === selectedSemester ? portalStatus : undefined;
   const isSemesterOpen = selectedPortal?.open === true && !selectedPortal.branchLocked;
   const branchClosedMessage = "Chi đoàn đã gửi bảng điểm lên BTV Đoàn khoa. Cổng nộp phiếu đã khóa.";
-  const closedPortalMessage = selectedPortal?.branchLocked ? branchClosedMessage
+  const manualLockMessage = "Chi đoàn đã khóa cổng nộp phiếu. Sinh viên không thể nộp hoặc thêm minh chứng.";
+  const closedPortalMessage = selectedPortal?.branchLocked ? (selectedPortal.manualLocked ? manualLockMessage : branchClosedMessage)
     : selectedPortal?.error || (selectedPortal ? "Cổng nộp phiếu của học kỳ đang đóng." : "Đang kiểm tra cổng nộp phiếu.");
+
+  // portalStatus only refreshes every 15s, so re-check right before any write after the branch has sent its sheet.
+  const confirmPortalOpen = async () => {
+    const [lock, manualLock] = await Promise.all([
+      supabase.rpc("drl_branch_portal_locked", { p_semester: selectedSemester, p_class: currentUser?.studentClass || "" }),
+      supabase.from("drl_submission_locks").select("student_locked").eq("semester_id", selectedSemester).eq("branch_class", currentUser?.studentClass || "").maybeSingle(),
+    ]);
+    if (lock.error && manualLock.error) {
+      setNotice({ type: "error", title: "Chưa kiểm tra được cổng nộp phiếu", message: "Vui lòng thử lại sau giây lát." });
+      return false;
+    }
+    const isLocked = manualLock.error ? lock.data === true : manualLock.data?.student_locked === true;
+    if (isLocked) {
+      setPortalStatus({ semester: selectedSemester, open: false, branchLocked: true, manualLocked: true });
+      setNotice({ type: "error", title: "Cổng nộp phiếu đã khóa", message: manualLockMessage });
+      return false;
+    }
+    return true;
+  };
 
   const [proofs, setProofs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -144,6 +166,7 @@ export default function CongDRLPage() {
   const [scoreError, setScoreError] = useState<{ itemId: string; message: string } | null>(null);
   const [extraPoints, setExtraPoints] = useState<{ [key: string]: number }>({});
 
+  const [resultError, setResultError] = useState("");
   const [savedSubmission, setSavedSubmission] = useState<{ key: string; row: StudentSubmission | null }>();
   const submissionScope = useRef("");
   const submissionRequest = useRef(0);
@@ -164,14 +187,25 @@ export default function CongDRLPage() {
     if (submissionScope.current !== key) return;
     const request = ++submissionRequest.current;
     try {
+      if (activeTab === "result") {
+        const response = await studentResult(mssv, semesterId);
+        if (!isActive() || submissionScope.current !== key || request !== submissionRequest.current) return;
+        setResultError(response.error ?? "");
+        if (!response.error) {
+          setSavedSubmission({ key, row: response.data ?? null });
+          return;
+        }
+      }
       const { data, error } = await readStudentSubmission(mssv, semesterId);
       if (!error && isActive() && submissionScope.current === key && request === submissionRequest.current) {
         setSavedSubmission({ key, row: data });
       }
     } catch {
-      // Keep the last known state until the next refresh.
+      if (activeTab === "result" && isActive() && submissionScope.current === key && request === submissionRequest.current) {
+        setResultError("Chưa cập nhật được kết quả. Hệ thống sẽ tự thử lại.");
+      }
     }
-  }, []);
+  }, [activeTab]);
 
   const getDraftKey = (mssv: string, semesterId: string) => `drl-draft:${mssv}:${semesterId}`;
 
@@ -218,7 +252,7 @@ export default function CongDRLPage() {
         const params = new URLSearchParams(window.location.search);
         const requested = params.get("semester");
         if (params.get("tab") === "form") setActiveTab("form");
-        const active = data.find((s) => s.id === requested) || data.find((s) => s.is_active) || data[0];
+        const active = (requested ? data.find((s) => s.id === requested) : undefined) || pickCurrentSemester(data) || data[0];
         setSelectedSemester(active.id);
       }
     };
@@ -237,20 +271,25 @@ export default function CongDRLPage() {
     let request = 0;
     async function refreshPortal() {
       const current = ++request;
-      const [semester, lock] = await Promise.all([
+      const [semester, lock, manualLock] = await Promise.all([
         supabase.from("drl_semesters").select("is_active,start_date,end_date,closed_at").eq("id", selectedSemester).maybeSingle(),
         supabase.rpc("drl_branch_portal_locked", { p_semester: selectedSemester, p_class: currentUser.studentClass || "" }),
+        supabase.from("drl_submission_locks").select("student_locked").eq("semester_id", selectedSemester).eq("branch_class", currentUser.studentClass || "").maybeSingle(),
       ]);
       if (!active || current !== request) return;
 
       const now = Date.now();
-      const branchLocked = !lock.error && lock.data === true;
+      const manualLocked = manualLock.data?.student_locked === true;
+      // The lock table is the source of truth for the BTV open/close switch.
+      // Keep the RPC only as a fallback for installations that have not run the
+      // additive lock migration yet.
+      const branchLocked = manualLock.error ? (!lock.error && lock.data === true) : manualLocked;
       const date = semester.data;
-      const error = semester.error || lock.error ? "Không kiểm tra được cổng nộp phiếu. Vui lòng tải lại trang." : undefined;
+      const error = semester.error || (lock.error && manualLock.error) ? "Không kiểm tra được cổng nộp phiếu. Vui lòng tải lại trang." : undefined;
       const open = !error && Boolean(date?.is_active && now >= semesterBoundary(date.start_date) && now < semesterCloseTime(date));
       setPortalStatus((previous) => {
         if (error && previous?.semester === selectedSemester && previous.branchLocked) return previous;
-        return { semester: selectedSemester, open, branchLocked, error };
+        return { semester: selectedSemester, open, branchLocked, manualLocked, error };
       });
     }
     const timer = window.setInterval(refreshPortal, 15000);
@@ -312,16 +351,22 @@ export default function CongDRLPage() {
     setProofs([]);
     setItemProofs(draft?.itemProofs || {});
     try {
-      const [proofResult, submissionResult] = await Promise.all([
+      const [proofResult, resultResponse, submissionResult] = await Promise.all([
         supabase.from("proofs").select("*").eq("mssv", mssv).eq("semester_id", semesterId)
           .order("created_at", { ascending: false }),
+        activeTab === "result" ? studentResult(mssv, semesterId) : Promise.resolve(null),
         readStudentSubmission(mssv, semesterId),
       ]);
       if (request !== dataRequest.current) return;
       const proofData = proofResult.data;
-      const drlData = submissionResult.data;
-      if (!submissionResult.error && resultRequest === submissionRequest.current) {
-        setSavedSubmission({ key, row: drlData });
+      const drlData = resultResponse && !resultResponse.error
+        ? (resultResponse.data ?? null)
+        : submissionResult.data;
+      if (resultResponse) setResultError(resultResponse.error ?? "");
+      if ((resultResponse && !resultResponse.error) || !submissionResult.error) {
+        if (resultRequest === submissionRequest.current) {
+          setSavedSubmission({ key, row: drlData });
+        }
       }
 
       const proofMap: Record<string, string> = {};
@@ -498,9 +543,10 @@ export default function CongDRLPage() {
     const files = Array.from(e.currentTarget.files || []);
     e.currentTarget.value = "";
     if (!files.length || submittingForm) return;
+    if (!(await confirmPortalOpen())) return;
     setUploadingFile(true);
     try {
-      const uploaded = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
+      const uploaded = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, currentUser.mssv, (message) => setNotice({ type: "error", title: "Có tệp tải lên thất bại", message }));
       setProofUrl(prev => combineProofs(prev, uploaded));
     } catch (error) {
       setNotice({ type: "error", title: "Tải minh chứng thất bại", message: error instanceof Error ? error.message : "Vui lòng thử lại." });
@@ -515,10 +561,11 @@ export default function CongDRLPage() {
     if (!files.length) return;
 
     if (!canEditForm || loading || submittingForm || submittingProof || uploadingItemId) return;
+    if (!(await confirmPortalOpen())) return;
     setUploadingItemId(itemId);
     try {
       let uploadFailed = false;
-      const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, (message) => {
+      const uploadedUrl = await uploadProofFiles(files, `${selectedSemester}/${currentUser.mssv}`, currentUser.mssv, (message) => {
         uploadFailed = true;
         setNotice({ type: "error", title: "Có tệp tải lên thất bại", message });
       });
@@ -575,6 +622,7 @@ export default function CongDRLPage() {
   const confirmDeleteSavedProof = async () => {
     const proof = pendingSavedProof;
     if (!proof || !isSemesterOpen) return;
+    if (!(await confirmPortalOpen())) { setPendingSavedProof(null); return; }
     const proofId = Number(proof.id);
     if (!Number.isInteger(proofId) || proofId <= 0) {
       setPendingSavedProof(null);
@@ -639,6 +687,7 @@ export default function CongDRLPage() {
   // Xóa minh chứng ngay tại tiêu chí trong phiếu DRL và đồng bộ với danh sách minh chứng.
   const handleRemoveItemProof = async (itemId: string, url: string) => {
     if (!canEditForm || submittingForm) return;
+    if (!(await confirmPortalOpen())) return;
     const affectedProofs = proofs.filter((proof) =>
       isCriterionProof(proof.source) &&
       getProofCriterionId(proof.category_code, itemIdsByCode) === itemId &&
@@ -687,6 +736,7 @@ export default function CongDRLPage() {
   const handleUploadProofTab1 = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSemesterOpen || loading || submittingForm || submittingProof || uploadingFile || uploadingItemId) return;
+    if (!(await confirmPortalOpen())) return;
 
     if (!proofUrls(proofUrl).length || proofUrls(proofUrl).some(url => !/^https?:\/\//i.test(url))) {
       setNotice({ type: "error", title: "Liên kết chưa hợp lệ", message: "Vui lòng nhập một liên kết http hoặc https trên mỗi dòng." });
@@ -787,11 +837,15 @@ export default function CongDRLPage() {
       const proofItemIds = new Set([...Object.keys(linksToSubmit), ...Object.keys(proofLinksToSubmit)]);
       const mssv = currentUser.mssv;
       const semesterId = selectedSemester;
-      const lock = await supabase.rpc("drl_branch_portal_locked", { p_semester: semesterId, p_class: currentUser.studentClass || "" });
-      if (lock.error || typeof lock.data !== "boolean") throw new Error("Chưa kiểm tra được trạng thái gửi của chi đoàn. Vui lòng thử lại.");
-      if (lock.data) {
+      const [lock, manualLock] = await Promise.all([
+        supabase.rpc("drl_branch_portal_locked", { p_semester: semesterId, p_class: currentUser.studentClass || "" }),
+        supabase.from("drl_submission_locks").select("student_locked").eq("semester_id", semesterId).eq("branch_class", currentUser.studentClass || "").maybeSingle(),
+      ]);
+      if (lock.error && manualLock.error) throw new Error("Chưa kiểm tra được trạng thái gửi của chi đoàn. Vui lòng thử lại.");
+      const isLocked = manualLock.error ? lock.data === true : manualLock.data?.student_locked === true;
+      if (isLocked) {
         setPortalStatus({ semester: semesterId, open: false, branchLocked: true });
-        setNotice({ type: "error", title: "Cổng nộp phiếu đã khóa", message: branchClosedMessage });
+        setNotice({ type: "error", title: "Cổng nộp phiếu đã khóa", message: manualLockMessage });
         return;
       }
       const submission = {
@@ -1487,10 +1541,12 @@ export default function CongDRLPage() {
                 {drlDisplayStatus === "Chi đoàn đã chấm" && "Chi đoàn đã lưu điểm chấm. Phiếu đang chờ Bí thư gửi lên BTV Đoàn khoa."}
                 {drlDisplayStatus === "BCH Chi đoàn đã duyệt" && "Bí thư đã gửi bảng điểm. Phiếu đang chờ BTV Đoàn khoa duyệt."}
                 {drlDisplayStatus === "BTV Đoàn khoa đã duyệt" && (!submitted
-                  ? "Bạn chưa nộp phiếu. BTV Đoàn khoa đã công bố 0 điểm cho học kỳ này."
+                  ? `Bạn chưa nộp phiếu. BTV Đoàn khoa đã công bố ${finalScore} điểm cho học kỳ này.`
                   : `BTV Đoàn khoa đã công bố ${finalScore} điểm chính thức.`)}
               </div>
             </div>
+            {resultError && <p role="alert" className="text-xs text-red-700">{resultError}</p>}
+            {!loading && <ResultDetails submission={submission} />}
           </div>
         )}
 

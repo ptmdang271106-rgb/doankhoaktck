@@ -35,9 +35,11 @@ export function getDRLScoreSummary(submission?: ScoreRecord | null, branchSent =
   const branchApproved = rawStatus.includes("cho duyet") ||
     (rawStatus.includes("chi doan") && rawStatus.includes("da duyet"));
   const draft = rawStatus.includes("chua nop") || rawStatus.includes("ban nhap");
-  const pending = branchApproved || rawStatus.includes("da nop") ||
-    rawStatus.includes("chua duyet") || rawStatus.includes("da cham") || rawStatus.includes("chua cham");
-  const approved = rawStatus.includes("da duyet") || rawStatus.includes("cong bo");
+  // A published BTV score is authoritative even when older rows still have
+  // status="Đã nộp". Do not let the legacy status mask final_score.
+  const approved = rawFinal !== null || rawStatus.includes("da duyet") || rawStatus.includes("cong bo");
+  const pending = !approved && (branchApproved || rawStatus.includes("da nop") ||
+    rawStatus.includes("chua duyet") || rawStatus.includes("da cham") || rawStatus.includes("chua cham"));
   let status: DRLStatusType;
   if (draft) status = "Chưa nộp";
   else if (pending) status = "Đã nộp";

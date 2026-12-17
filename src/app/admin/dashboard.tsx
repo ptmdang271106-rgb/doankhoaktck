@@ -7,8 +7,8 @@ import BranchOfficers from "./BranchOfficers";
 import SemesterManagement from "./SemesterManagement";
 import StaffWorkspace, { WorkspaceIcon, WorkspaceStats, type StaffNavItem } from "./StaffWorkspace";
 import { FacultyReviews } from "./BranchReviews";
-import { createBranch, deleteBranch, deleteBranchMember, listBranchOfficers, renameBranch, replaceBranchMembers, updateBranchMember, upsertBranchMembers } from "./branch-actions";
-import { editorialBranch, facultyBranch, isSpecialStaffGroup, type DrlSemester } from "@/lib/branch-workflow";
+import { createBranch, deleteBranch, deleteBranchMember, deleteStudentProof, listBranchOfficers, renameBranch, replaceBranchMembers, updateBranchMember, upsertBranchMembers } from "./branch-actions";
+import { editorialBranch, facultyBranch, isSpecialStaffGroup, pickCurrentSemester, type DrlSemester } from "@/lib/branch-workflow";
 import { endImageSession } from "@/app/dang-nhap/actions";
 import { siteImages } from "@/lib/site-images";
 import React, { useState, useEffect, useRef } from "react";
@@ -396,7 +396,7 @@ export function AdminDashboard() {
     const { data: semData } = await supabase.from("drl_semesters").select("*").order("created_at", { ascending: false });
     if (semData) {
       setSemesters(semData);
-      setReviewSemester((prev) => semData.some((semester) => semester.id === prev) ? prev : semData[0]?.id || "");
+      setReviewSemester((prev) => semData.some((semester) => semester.id === prev) ? prev : pickCurrentSemester(semData)?.id || "");
     }
 
     const { data: supportData } = await supabase
@@ -731,7 +731,7 @@ export function AdminDashboard() {
   const handleDeleteProof = async (proofId: string, title: string) => {
     if (!confirm(`Xác nhận xóa minh chứng "${title}" của sinh viên này?`)) return;
     const request = reviewRequest.current;
-    await supabase.from("proofs").delete().eq("id", proofId);
+    await deleteStudentProof(proofId);
     if (request === reviewRequest.current) handleSelectStudentForReview(selectedStudent);
   };
 
@@ -2069,7 +2069,7 @@ export function AdminDashboard() {
             onRemove={(id) => {
               const next = semesters.filter((row) => row.id !== id);
               setSemesters(next);
-              setReviewSemester((current) => current === id ? next[0]?.id || "" : current);
+              setReviewSemester((current) => current === id ? pickCurrentSemester(next)?.id || "" : current);
             }}
           />
         )}

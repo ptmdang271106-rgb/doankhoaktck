@@ -26,6 +26,44 @@ body:has(.staff-drawer[open]) { overflow: hidden; }
 .staff-workspace button:disabled { cursor: not-allowed; }
 .staff-workspace :is(button, a) { touch-action: manipulation; }
 
+/* Chi đoàn review header: keep the semester state and its actions readable
+   without the large empty gaps produced by a wrapping flex row. */
+.staff-branch-status {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, auto) minmax(190px, auto);
+  align-items: end;
+  gap: .85rem 1rem !important;
+}
+.staff-branch-status > div { min-width: 0; }
+.staff-branch-status > div:first-child { align-self: stretch; }
+.staff-branch-status > div:first-child > p { line-height: 1.45; }
+.staff-branch-status > div:first-child > p.font-bold {
+  margin-top: .45rem;
+  border: 1px solid #fecaca;
+  border-radius: .65rem;
+  background: #fff5f5;
+  padding: .45rem .6rem;
+}
+.staff-branch-status > div:nth-child(2),
+.staff-branch-status > div:nth-child(3) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: end;
+}
+.staff-branch-status > div:nth-child(2) button,
+.staff-branch-status > div:nth-child(3) button { width: 100%; }
+
+@media (max-width: 900px) {
+  .staff-branch-status { grid-template-columns: minmax(0, 1fr) minmax(180px, auto); }
+  .staff-branch-status > div:nth-child(3) { grid-column: 2; }
+}
+@media (max-width: 639px) {
+  .staff-branch-status { grid-template-columns: 1fr; align-items: stretch; }
+  .staff-branch-status > div:nth-child(2),
+  .staff-branch-status > div:nth-child(3) { grid-column: auto; }
+}
+
 .staff-skip {
   position: fixed;
   top: .5rem;

@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { pickCurrentSemester } from "@/lib/branch-workflow";
 import { currentStaff, staffDatabase } from "@/lib/staff-session";
 import { FacultyReviewWorkspace } from "../BranchReviews";
 
@@ -11,10 +12,12 @@ export default async function FacultyReviewPage({ searchParams }: { searchParams
   if (user.role === "branch_admin") redirect("/admin/chi-doan");
 
   const { data, error } = await staffDatabase().from("drl_semesters")
-    .select("id,title").order("created_at", { ascending: false });
+    .select("id,title,start_date,end_date,is_active,closed_at").order("created_at", { ascending: false });
 
   const { view } = await searchParams;
-  const initialSection = view === "members" || view === "legacy" ? view : "review";
+  const initialSection = view === "members" ? view : view === "legacy" || view === "submission" ? "submission" : "review";
+  const initialSemester = pickCurrentSemester(data ?? [])?.id ?? "";
   return <FacultyReviewWorkspace key={initialSection} account={user.fullName} administrator={user.role === "super_admin"}
-    initialSection={initialSection} semesters={data ?? []} loadError={error ? "Không tải được học kỳ. Vui lòng tải lại trang." : undefined} />;
+    initialSection={initialSection} semesters={data ?? []} initialSemester={initialSemester}
+    loadError={error ? "Không tải được học kỳ. Vui lòng tải lại trang." : undefined} />;
 }

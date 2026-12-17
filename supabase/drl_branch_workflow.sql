@@ -38,6 +38,7 @@ create table if not exists public.drl_branch_reviews (
   primary key (semester_id, branch_class)
 );
 alter table public.drl_branch_reviews add column if not exists approved_mssvs text[] not null default '{}';
+alter table public.drl_branch_reviews add column if not exists needs_reapproval_mssvs text[] not null default '{}';
 alter table public.drl_branch_reviews enable row level security;
 revoke all on public.drl_branch_reviews from anon, authenticated;
 grant select, insert, update on public.drl_branch_reviews to service_role;
@@ -80,6 +81,7 @@ returns trigger language plpgsql security definer set search_path = public as $$
 declare
   semester public.drl_semesters%rowtype;
   member public.students%rowtype;
+  student_changed boolean;
 begin
   if current_setting('role', true) not in ('anon', 'authenticated') then
     if tg_op = 'DELETE' then return old; end if;
@@ -117,13 +119,21 @@ begin
     if old.mssv is distinct from new.mssv or old.semester_id is distinct from new.semester_id then
       raise exception 'Không thể sửa định danh phiếu ĐRL.';
     end if;
-    if (new.final_score is not null and new.final_score is distinct from old.final_score)
-      or (new.status is distinct from 'Đã nộp' and new.status is distinct from old.status) then
+    student_changed := new.self_score is distinct from old.self_score
+      or new.scores_detail::jsonb is distinct from old.scores_detail::jsonb
+      or new.proofs_detail::jsonb is distinct from old.proofs_detail::jsonb
+      or new.submitted_at is distinct from old.submitted_at
+      or new.status is distinct from old.status
+      or btrim(old.student_class) is distinct from btrim(member.student_class)
+      or old.final_score is not null
+      or old.status = 'Đã duyệt';
+    if not student_changed and ((new.final_score is not null and new.final_score is distinct from old.final_score)
+      or (new.status is distinct from 'Đã nộp' and new.status is distinct from old.status)) then
       raise exception 'Phiếu nộp không được chứa điểm duyệt.';
     end if;
-    if new.branch_score is distinct from old.branch_score
+    if not student_changed and (new.branch_score is distinct from old.branch_score
       or new.branch_scores_detail is distinct from old.branch_scores_detail
-      or new.submission_revision is distinct from old.submission_revision then
+      or new.submission_revision is distinct from old.submission_revision) then
       raise exception 'Phiếu nộp không được sửa điểm chi đoàn chấm.';
     end if;
     -- Only a resubmission before the roster is sent may reset its own grade.
@@ -268,6 +278,7 @@ begin
     approved_members := review.approved_mssvs || newly_approved;
     update public.drl_branch_reviews
       set approved_mssvs = approved_members,
+          needs_reapproval_mssvs = array(select member from unnest(coalesce(review.needs_reapproval_mssvs, '{}')) member where not (member = any(newly_approved))),
           approved_at = case when cardinality(approved_members) = jsonb_array_length(review.scores) then now() end
       where semester_id = p_semester and branch_class = p_class;
   else
